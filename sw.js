@@ -1,6 +1,6 @@
 /* Service worker: primero intenta la red (así siempre recibís la última versión
    cuando hay internet) y si no hay conexión usa la copia guardada. */
-const CACHE = 'inv-pamplona-v9';
+const CACHE = 'inv-pamplona-v10';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/styles.css',
   './js/util.js', './js/db.js', './js/bd.js', './js/inv.js', './js/cajas.js', './js/app.js',
