@@ -1,5 +1,5 @@
 /* Módulo Inventario - Cajas (cajas de etiquetas). Excel con hoja "Resumen"
-   (Código · Nombre · Cantidad · Caja · Cliente) y hojas por caja. Los nombres de caja se editan. */
+   (Caja · Código · Descripción · Cliente · Cantidad, o el original Código · Nombre · Cantidad · Caja · Cliente) y hojas por caja. Los nombres de caja se editan. */
 (function () {
   'use strict';
   const ui = { q: '', boxQ: '', sort: 0, pend: false, f: { cliente: '', caja: '', tipo: '', estado: '' }, moveMode: 'exist', moveDest: '', moveNew: '', moveQty: null, moveLine: null };
@@ -33,21 +33,31 @@
     if (!resName) return { fatal: 'El archivo no tiene una hoja llamada “Resumen”.' };
     const rows = U.rows(wb.Sheets[resName]);
     const hdr = (rows[0] || []).map(U.norm);
-    const exp = ['CODIGO', 'NOMBRE', 'CANTIDAD', 'CAJA', 'CLIENTE'];
-    if (exp.some((x, i) => !(hdr[i] || '').startsWith(x))) return { fatal: `Los encabezados de “Resumen” deben ser: Código · Nombre · Cantidad · Caja · Cliente. Se leyó: ${(rows[0] || []).slice(0, 5).map((v) => '“' + U.esc(v == null ? '' : v) + '”').join(', ')}` };
+    /* Dos formatos de "Resumen":
+       - original (ERP):       Código · Nombre · Cantidad · Caja · Cliente
+       - resultado de la app:  Caja · Código · Descripción · Cliente · Cantidad (con TOTAL al final)
+       Así el Excel exportado se puede volver a cargar para hacer un inventario nuevo. */
+    const FORMATS = [
+      { exp: ['CODIGO', 'NOMBRE', 'CANTIDAD', 'CAJA', 'CLIENTE'], c: 0, n: 1, q: 2, b: 3, k: 4 },
+      { exp: ['CAJA', 'CODIGO', 'DESCRIPCION', 'CLIENTE', 'CANTIDAD'], c: 1, n: 2, q: 4, b: 0, k: 3 }
+    ];
+    const fm = FORMATS.find((F) => F.exp.every((x, i) => (hdr[i] || '').startsWith(x)));
+    if (!fm) return { fatal: `Los encabezados de “Resumen” deben ser: Caja · Código · Descripción · Cliente · Cantidad (o el formato original Código · Nombre · Cantidad · Caja · Cliente). Se leyó: ${(rows[0] || []).slice(0, 5).map((v) => '“' + U.esc(v == null ? '' : v) + '”').join(', ')}` };
     const lines = [], errors = [], boxes = new Map();
     for (let i = 1; i < rows.length; i++) {
       const r = rows[i] || [];
       if (r.slice(0, 5).every(U.isBlank)) continue;
-      const code = U.code(r[0]);
-      const qty = U.cellNum(r[2]);
+      // Fila de TOTAL al pie del Resumen exportado: se ignora
+      if (U.isBlank(r[fm.c]) && r.slice(0, 5).some((v) => U.norm(v) === 'TOTAL')) continue;
+      const code = U.code(r[fm.c]);
+      const qty = U.cellNum(r[fm.q]);
       if (!code) { errors.push(`Resumen fila ${i + 1}: falta el código.`); continue; }
       if (!Number.isFinite(qty) || qty < 0) { errors.push(`Resumen fila ${i + 1} (${code}): cantidad inválida.`); continue; }
-      if (U.isBlank(r[3])) { errors.push(`Resumen fila ${i + 1} (${code}): falta la caja.`); continue; }
-      const orig = String(r[3]).trim();
+      if (U.isBlank(r[fm.b])) { errors.push(`Resumen fila ${i + 1} (${code}): falta la caja.`); continue; }
+      const orig = String(r[fm.b]).trim();
       const id = boxKey(orig);
       if (!boxes.has(id)) boxes.set(id, { id, orig: /^\d+$/.test(orig) ? 'CAJA ' + orig : orig, name: /^\d+$/.test(orig) ? 'CAJA ' + orig : orig });
-      lines.push({ id: U.uid(), code, name: U.isBlank(r[1]) ? '' : String(r[1]).trim(), client: U.isBlank(r[4]) ? '' : String(r[4]).trim(), box: id, sys: qty, found: null });
+      lines.push({ id: U.uid(), code, name: U.isBlank(r[fm.n]) ? '' : String(r[fm.n]).trim(), client: U.isBlank(r[fm.k]) ? '' : String(r[fm.k]).trim(), box: id, sys: qty, found: null });
     }
     /* Cruce con las hojas por caja (si existen). Acepta el formato original
        (Código/SKU · Nombre · Cantidad · Nro. Caja) y el formato para imprimir que exporta la app. */
@@ -166,28 +176,34 @@
     // Formato de número sin punto final en enteros (Excel muestra "7.150," con '#,##0.###')
     const qf = (v) => (v == null || Number.isInteger(v) ? '#,##0' : '#,##0.00#');
 
-    /* ---- Resumen ---- */
+    /* ---- Resumen: resultado final del inventario ----
+       Caja · Código · Descripción · Cliente · Cantidad, con filtros y TOTAL al pie.
+       Es el mismo formato que se puede volver a importar para el próximo inventario. */
     const rs = wb.addWorksheet('Resumen', { views: [{ state: 'frozen', ySplit: 1 }] });
     rs.columns = [
-      { header: 'Código', width: 13 }, { header: 'Nombre', width: 58 }, { header: 'Cantidad', width: 11 }, { header: 'Caja', width: 12 }, { header: 'Cliente', width: 34 },
-      { header: 'Cantidad s/Sistema', width: 13 }, { header: 'Cantidad Encontrada', width: 13 }, { header: 'Diferencia', width: 12 }, { header: 'Estado', width: 15 }
+      { header: 'Caja', width: 10 }, { header: 'Código', width: 13 }, { header: 'Descripción', width: 62 }, { header: 'Cliente', width: 34 }, { header: 'Cantidad', width: 12 }
     ];
     const h = rs.getRow(1);
-    h.height = 30;
-    h.eachCell((c) => { c.fill = fill(DARK); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.alignment = { vertical: 'middle', wrapText: true }; });
+    h.height = 20;
+    h.eachCell((c, i) => { c.fill = fill(DARK); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.alignment = { vertical: 'middle', horizontal: i === 5 ? 'right' : 'left' }; });
     const perBox = new Map();
+    let totalUnits = 0;
     for (const b of boxes) {
-      const rows = mergedRows(inv, b.id).filter((r) => !(r.fin === 0 && r.sys === 0));
-      perBox.set(b.id, rows.filter((r) => r.fin > 0));
+      // Solo lo que quedó en la caja: las líneas en 0 no van (tampoco van en la hoja de la caja)
+      const rows = mergedRows(inv, b.id).filter((r) => r.fin > 0);
+      perBox.set(b.id, rows);
       for (const r of rows) {
-        const row = rs.addRow([r.code, r.name, r.fin, b.name, r.client, r.sys, r.found == null ? null : r.found, r.dif, r.estado]);
-        [3, 6, 7, 8].forEach((i) => { row.getCell(i).numFmt = qf(row.getCell(i).value); });
-        const dc = r.dif == null ? GREY : r.dif < 0 ? 'FFB3261E' : r.dif > 0 ? 'FF8A5A00' : 'FF0B6E69';
-        row.getCell(8).font = { bold: true, color: { argb: dc } };
-        row.getCell(9).font = { color: { argb: dc } };
+        const row = rs.addRow([b.name, r.code, r.name, r.client, r.fin]);
+        row.getCell(5).numFmt = qf(r.fin);
+        totalUnits += r.fin;
       }
     }
-    rs.autoFilter = { from: 'A1', to: 'I1' };
+    const lastData = rs.rowCount;
+    const tr = rs.addRow([null, null, null, 'TOTAL', { formula: `SUM(E2:E${Math.max(lastData, 2)})`, result: U.round(totalUnits, 3) }]);
+    tr.getCell(4).font = { bold: true }; tr.getCell(4).alignment = { horizontal: 'right' };
+    tr.getCell(5).font = { bold: true }; tr.getCell(5).numFmt = qf(U.round(totalUnits, 3));
+    tr.getCell(4).border = tr.getCell(5).border = { top: { style: 'medium' } };
+    rs.autoFilter = { from: 'A1', to: `E${Math.max(lastData, 1)}` };
 
     /* ---- Una hoja por caja, lista para imprimir (A4 vertical) ---- */
     let logoId = null;
@@ -261,19 +277,6 @@
       ws.pageSetup.printArea = `A1:E${cr.number}`;
     }
 
-    /* ---- Movimientos ---- */
-    if (inv.moves.length) {
-      const mv = wb.addWorksheet('Movimientos', { views: [{ state: 'frozen', ySplit: 1 }] });
-      mv.columns = [{ header: 'Fecha', width: 18 }, { header: 'Código', width: 13 }, { header: 'Nombre', width: 50 }, { header: 'Cantidad', width: 11 }, { header: 'Desde caja', width: 14 }, { header: 'Hacia caja', width: 14 }];
-      mv.getRow(1).eachCell((c) => { c.fill = fill(DARK); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; });
-      for (const m of inv.moves) {
-        const from = inv.lines.find((l) => l.id === m.from), to = inv.lines.find((l) => l.id === m.to);
-        const fb = from && boxById(inv, from.box), tb = to && boxById(inv, to.box);
-        const row = mv.addRow([U.fmtDateTime(m.at), m.code, m.name, m.qty, fb ? fb.name : '', tb ? tb.name : '']);
-        row.getCell(4).numFmt = qf(m.qty);
-      }
-    }
-
     const buf = await wb.xlsx.writeBuffer();
     await U.saveBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Inventario_Cajas_${U.stamp()}.xlsx`);
   }
@@ -313,12 +316,12 @@
           <div class="bold">${U.esc(inv.name)}</div>
           <div class="xs muted">${U.fmtDate(inv.createdAt)} · ${U.esc(inv.fileName || '')} · ${visBoxes(inv).length} cajas</div>
           <button class="btn btn--green" data-act="exp">${U.I.down}Exportar Excel</button>
-          <div class="xs muted">Resumen con el resultado final (después de los movimientos), una hoja por caja lista para imprimir en A4 horizontal y la hoja de movimientos.</div>
+          <div class="xs muted">Resumen con el resultado final (Caja · Código · Descripción · Cliente · Cantidad y total), y una hoja por caja lista para imprimir en A4. Este mismo archivo se puede volver a importar para el próximo inventario.</div>
           <button class="btn btn--outline-red" data-act="del">${U.I.trash}Borrar inventario de cajas</button>
         </div>` : ''}
         <div class="card stack-s">
           <h2>Importar Excel</h2>
-          <div class="xs muted">Archivo .xlsx con la hoja “Resumen” (Código · Nombre · Cantidad · Caja · Cliente) y las hojas por caja. Se valida antes de cargar.</div>
+          <div class="xs muted">Archivo .xlsx con la hoja “Resumen” (Caja · Código · Descripción · Cliente · Cantidad, como el que exporta la app; también sirve el formato original Código · Nombre · Cantidad · Caja · Cliente) y las hojas por caja. Se valida antes de cargar.</div>
           <button class="btn ${inv ? '' : 'btn--amber'}" data-act="imp">${U.I.up}Seleccionar archivo Excel</button>
         </div>
       </div>`,
