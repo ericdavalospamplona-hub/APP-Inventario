@@ -99,3 +99,8 @@ Los datos viven solo en ese teléfono. Si borrás los datos del navegador o desi
 - **Cajas, hoja para imprimir:** ahora es A4 vertical. Si la descripción no entra a lo ancho, pasa a dos renglones. El pie de página solo muestra "Hoja X de Y".
 - **Cuentas en la suma:** en todas las pestañas de suma podés escribir la cuenta, por ejemplo 12x25+3, y la app suma 303. Debajo del campo se ve el resultado en vivo y hay botones × y + para no buscarlos en el teclado. En el historial queda "Cuenta: 12 × 25 + 3". En los artículos en TON, la cuenta se hace en kg.
 - **Buscadores:** a la derecha de cada barra de búsqueda aparece una X que borra todo lo escrito de un toque.
+
+## 12. Novedades de la versión 2.7
+
+- **Excel de Cajas, resultado final:** la hoja **Resumen** ahora trae solo **Caja · Código · Descripción · Cliente · Cantidad**, con filtros y el **TOTAL** al pie. Ya no lleva las columnas de sistema, encontrado, diferencia ni estado. Sigue la hoja por caja para imprimir. Ya no se exporta la hoja **Movimientos** (los movimientos se siguen viendo en Resumen dentro de la app).
+- **Volver a importar el resultado:** el Excel que exporta la app se puede importar de nuevo para hacer el próximo inventario. La cantidad de cada línea pasa a ser la cantidad "de sistema", y durante el conteo podés mover unidades y crear cajas nuevas como siempre. El formato original (Código · Nombre · Cantidad · Caja · Cliente) también se sigue aceptando.
