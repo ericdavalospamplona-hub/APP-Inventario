@@ -104,3 +104,15 @@ Los datos viven solo en ese teléfono. Si borrás los datos del navegador o desi
 
 - **Excel de Cajas, resultado final:** la hoja **Resumen** ahora trae solo **Caja · Código · Descripción · Cliente · Cantidad**, con filtros y el **TOTAL** al pie. Ya no lleva las columnas de sistema, encontrado, diferencia ni estado. Sigue la hoja por caja para imprimir. Ya no se exporta la hoja **Movimientos** (los movimientos se siguen viendo en Resumen dentro de la app).
 - **Volver a importar el resultado:** el Excel que exporta la app se puede importar de nuevo para hacer el próximo inventario. La cantidad de cada línea pasa a ser la cantidad "de sistema", y durante el conteo podés mover unidades y crear cajas nuevas como siempre. El formato original (Código · Nombre · Cantidad · Caja · Cliente) también se sigue aceptando.
+
+## 13. Novedades de la versión 2.8
+
+Todo en **Inventario - Cajas**:
+
+- **Agregar artículo no listado:** botón al pie de cada caja. Se busca en la Base de Datos o se crea a mano (queda guardado también en la Base). Entra con Sistema 0 y la etiqueta "Agregado". El cliente se completa solo si ese código ya figura con un único cliente en el inventario; si no, la app lo pregunta (los ESI no llevan cliente). Si lo agregaste por error, cargale 0: no sale en el Excel.
+- **Observaciones:** botón **OBS** en cada código, con texto, cantidad opcional e historial. No cambia la diferencia. Si movés todas las unidades a otra caja, las observaciones van con ellas.
+- **Completar caja:** da por contados los códigos pendientes con la cantidad del Excel importado. Lo ya contado no se toca. Se hace dentro de una caja o, desde la lista, con **Completar varias cajas**. La caja se puede reabrir: los códigos que se completaron solos vuelven a pendiente, salvo los que se movieron a otra caja.
+- **Faltan / Terminadas / Todas:** filtro en la lista de cajas. También cuenta como terminada la caja con todos sus códigos contados a mano.
+- **Excel:** si hay observaciones, se agrega la hoja **Observaciones**. El Resumen y las hojas por caja no cambian de formato, y el archivo se puede volver a importar.
+
+Para seguir un inventario ya empezado, importá el Excel que exportó la app **después** del conteo: "Completar caja" usa las cantidades de ese archivo.

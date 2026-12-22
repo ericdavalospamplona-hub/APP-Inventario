@@ -2,7 +2,7 @@
    (Caja · Código · Descripción · Cliente · Cantidad, o el original Código · Nombre · Cantidad · Caja · Cliente) y hojas por caja. Los nombres de caja se editan. */
 (function () {
   'use strict';
-  const ui = { q: '', boxQ: '', sort: 0, pend: false, f: { cliente: '', caja: '', tipo: '', estado: '' }, moveMode: 'exist', moveDest: '', moveNew: '', moveQty: null, moveLine: null };
+  const ui = { q: '', boxQ: '', sort: 0, pend: false, f: { cliente: '', caja: '', tipo: '', estado: '' }, moveMode: 'exist', moveDest: '', moveNew: '', moveQty: null, moveLine: null, estado: 'todas', sel: null, addQ: '', addNew: null };
   const st = () => S.cajas;
   const act = () => S.cajas.active;
   const save = () => DB.save('cajas');
@@ -25,6 +25,22 @@
   // Cajas que quedaron sin ningún código visible (se movió todo) tampoco se muestran.
   const visBoxes = (inv) => { const vl = visLines(inv); return inv.boxes.filter((b) => vl.some((l) => l.box === b.id)); };
   function progress(inv) { const vl = visLines(inv); const done = vl.filter((l) => l.found != null).length; return { done, total: vl.length }; }
+  /* ---------- Cajas terminadas y observaciones ----------
+     inv.done = { idCaja: fecha } y inv.obs = { idLínea: [...] }. Los inventarios cargados antes
+     de la versión 2.8 no los tienen: se crean recién cuando hacen falta. */
+  const obsOf = (inv, id) => (inv.obs && inv.obs[id]) || [];
+  const isMarked = (inv, id) => !!(inv.done && inv.done[id]);
+  const boxLines = (inv, id) => visLines(inv).filter((l) => l.box === id);
+  // Terminada: marcada con "Completar caja", o con todos sus códigos contados a mano.
+  const isBoxDone = (inv, id, ls) => isMarked(inv, id) || (ls.length > 0 && ls.every((l) => l.found != null));
+  // Un código agregado sin cantidad no se completa solo: el sistema no tiene un número para él.
+  const canComplete = (l) => l.found == null && !(l.added && l.sys === 0);
+  function moveObs(inv, fromId, toId) {
+    const o = obsOf(inv, fromId);
+    if (!o.length) return;
+    inv.obs[toId] = obsOf(inv, toId).concat(o).sort((a, b) => a.at - b.at);
+    delete inv.obs[fromId];
+  }
   const sortBoxes = (boxes) => boxes.slice().sort((a, b) => U.natCmp(a.name, b.name));
 
   /* ---------- Importar ---------- */
@@ -73,7 +89,7 @@
       const hdr = rr[hi].map(U.norm);
       const ci = hdr.findIndex((h) => h.startsWith('CODIGO'));
       const qi = hdr.findIndex((h) => h.startsWith('CANTIDAD'));
-      if (qi < 0) continue;
+      if (qi < 0) continue; // no es una hoja de caja (por ejemplo, la hoja "Observaciones")
       const cands = [n];
       for (let i = 0; i < hi; i++) for (const c of (rr[i] || [])) if (!U.isBlank(c)) { cands.push(String(c)); cands.push(String(c).replace(/^\s*CAJA\s*N\s*[°ºo.]?\s*/i, '')); }
       const hit = cands.find((c) => resKeys.has(boxKey(c)));
@@ -130,7 +146,8 @@
       if (a !== 'go') return;
       const ack = m.querySelector('#ack');
       if (ack && !ack.checked) { U.toast('Marcá que revisaste las diferencias'); return true; }
-      st().active = { id: U.uid(), name: 'Cajas – ' + U.monthName(), fileName: f.name, createdAt: Date.now(), boxes: p.boxes, lines: p.lines, moves: [] };
+      st().active = { id: U.uid(), name: 'Cajas – ' + U.monthName(), fileName: f.name, createdAt: Date.now(), boxes: p.boxes, lines: p.lines, moves: [], obs: {}, done: {} };
+      ui.sel = null; ui.estado = 'todas';
       save(); U.toast('Inventario de cajas cargado'); App.refresh();
     });
   }
@@ -205,10 +222,34 @@
     tr.getCell(4).border = tr.getCell(5).border = { top: { style: 'medium' } };
     rs.autoFilter = { from: 'A1', to: `E${Math.max(lastData, 1)}` };
 
+    /* ---- Observaciones: solo si hay alguna ----
+       Ningún encabezado empieza con "Cantidad": así, al volver a importar, no se confunde con una hoja de caja. */
+    const conObs = inv.lines.filter((l) => obsOf(inv, l.id).length);
+    if (conObs.length) {
+      const os = wb.addWorksheet('Observaciones', { views: [{ state: 'frozen', ySplit: 1 }] });
+      os.columns = [
+        { header: 'Caja', width: 10 }, { header: 'Código', width: 13 }, { header: 'Descripción', width: 55 }, { header: 'Cliente', width: 30 },
+        { header: 'Encontrado', width: 12 }, { header: 'Observación', width: 45 }, { header: 'Cant. observada', width: 16 }, { header: 'Fecha', width: 18 }
+      ];
+      const oh = os.getRow(1);
+      oh.height = 20;
+      oh.eachCell((c, i) => { c.fill = fill(DARK); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.alignment = { vertical: 'middle', horizontal: i === 5 || i === 7 ? 'right' : 'left' }; });
+      for (const b of boxes) {
+        for (const l of U.sortBy(conObs.filter((x) => x.box === b.id), 0)) {
+          for (const o of obsOf(inv, l.id)) {
+            const row = os.addRow([b.name, l.code, l.name, l.client, l.found, o.text, o.q, U.fmtDateTime(o.at)]);
+            row.getCell(5).numFmt = qf(l.found); row.getCell(7).numFmt = qf(o.q);
+            row.getCell(6).alignment = { wrapText: true, vertical: 'top' };
+          }
+        }
+      }
+      os.autoFilter = { from: 'A1', to: `H${os.rowCount}` };
+    }
+
     /* ---- Una hoja por caja, lista para imprimir (A4 vertical) ---- */
     let logoId = null;
     try { const buf = await (await fetch('icons/logo-print.png')).arrayBuffer(); logoId = wb.addImage({ buffer: buf, extension: 'png' }); } catch (e) { /* sin logo */ }
-    const used = new Set(['RESUMEN', 'MOVIMIENTOS']);
+    const used = new Set(['RESUMEN', 'MOVIMIENTOS', 'OBSERVACIONES']);
     for (const b of boxes) {
       const rows = perBox.get(b.id) || [];
       if (!rows.length) continue; // caja vacía: sin hoja
@@ -290,7 +331,7 @@
     const pct = p && p.total ? Math.round(p.done / p.total * 100) : 0;
     const items = [
       { n: '1', name: 'Importar / Exportar', desc: 'Cargar el Excel de cajas, exportar resultados', h: '#/cajas/io' },
-      { n: '2', name: 'Cargar inventario', desc: 'Lista de cajas · conteo · mover · renombrar caja', h: inv ? '#/cajas/lista' : '#/cajas/io' },
+      { n: '2', name: 'Cargar inventario', desc: 'Conteo · completar cajas · agregar códigos · mover', h: inv ? '#/cajas/lista' : '#/cajas/io' },
       { n: '3', name: 'Resumen', desc: 'Totales, filtros por cliente/caja/tipo, movimientos', h: inv ? '#/cajas/resumen' : '#/cajas/io' }
     ];
     App.render(`
@@ -316,7 +357,7 @@
           <div class="bold">${U.esc(inv.name)}</div>
           <div class="xs muted">${U.fmtDate(inv.createdAt)} · ${U.esc(inv.fileName || '')} · ${visBoxes(inv).length} cajas</div>
           <button class="btn btn--green" data-act="exp">${U.I.down}Exportar Excel</button>
-          <div class="xs muted">Resumen con el resultado final (Caja · Código · Descripción · Cliente · Cantidad y total), y una hoja por caja lista para imprimir en A4. Este mismo archivo se puede volver a importar para el próximo inventario.</div>
+          <div class="xs muted">Resumen con el resultado final (Caja · Código · Descripción · Cliente · Cantidad y total), y una hoja por caja lista para imprimir en A4. Si hay observaciones, van en una hoja aparte. Este mismo archivo se puede volver a importar para el próximo inventario.</div>
           <button class="btn btn--outline-red" data-act="del">${U.I.trash}Borrar inventario de cajas</button>
         </div>` : ''}
         <div class="card stack-s">
@@ -330,7 +371,7 @@
         imp: importFile,
         exp: () => exportExcel(inv),
         del: async () => {
-          if (!(await U.confirm('Borrar inventario de cajas', 'Se pierden los conteos y movimientos.', 'Borrar', true))) return;
+          if (!(await U.confirm('Borrar inventario de cajas', 'Se pierden los conteos, movimientos y observaciones.', 'Borrar', true))) return;
           st().active = null; save(); App.refresh();
         }
       }
@@ -345,37 +386,104 @@
     b.name = v; save(); U.toast('Nombre guardado'); App.refresh();
   }
 
+  /* ---------- Completar / reabrir cajas ---------- */
+  // Da por contados los códigos pendientes con la cantidad del sistema. Lo ya contado no se toca.
+  async function completeBoxes(inv, ids) {
+    const ls = ids.flatMap((id) => boxLines(inv, id));
+    const pend = ls.filter(canComplete);
+    const sinCant = ls.filter((l) => l.found == null && !canComplete(l)).length;
+    const names = sortBoxes(ids.map((id) => boxById(inv, id))).map((b) => U.esc(b.name));
+    const txt = `<b>${names.slice(0, 12).join(', ')}${names.length > 12 ? ` y ${names.length - 12} más` : ''}</b><br>
+      Se dan por contados <b>${U.nf(pend.length)}</b> ${pend.length === 1 ? 'código pendiente' : 'códigos pendientes'} (<b>${U.nf(U.round(pend.reduce((a, l) => a + l.sys, 0), 3))}</b> unidades) con la cantidad del Excel importado.<br>
+      Lo que ya contaste no se toca.${sinCant ? `<br><b>${sinCant}</b> ${sinCant === 1 ? 'código agregado sin cantidad sigue pendiente' : 'códigos agregados sin cantidad siguen pendientes'}.` : ''}`;
+    if (!(await U.confirm(ids.length === 1 ? 'Completar caja' : `Completar ${ids.length} cajas`, txt, 'Completar'))) return false;
+    const at = Date.now();
+    for (const l of pend) {
+      ensureSums(l).push({ v: l.sys, at, auto: true, note: 'Caja completada con la cantidad del sistema' });
+      l.found = sumOf(l);
+    }
+    inv.done = inv.done || {};
+    for (const id of ids) inv.done[id] = at;
+    save(); U.toast(ids.length === 1 ? 'Caja terminada' : `${ids.length} cajas terminadas`);
+    return true;
+  }
+
+  // Al reabrir vuelven a pendiente solo los que se completaron solos y no se movieron a otra caja.
+  async function reopenBox(inv, id) {
+    if (!(await U.confirm('Reabrir caja', 'Los códigos que se completaron solos vuelven a pendiente. Lo contado a mano y lo que ya moviste a otra caja no cambia.', 'Reabrir'))) return;
+    for (const l of inv.lines) {
+      if (l.box !== id || !l.sums || !l.sums.some((e) => e.auto) || l.sums.some((e) => e.mid)) continue;
+      l.sums = l.sums.filter((e) => !e.auto);
+      l.found = sumOf(l);
+    }
+    delete inv.done[id];
+    save(); U.toast('Caja reabierta'); App.refresh();
+  }
+
   function screenBoxes() {
     const inv = needActive(); if (!inv) return;
+    const vl = visLines(inv);
+    const byBox = new Map();
+    for (const l of vl) { if (!byBox.has(l.box)) byBox.set(l.box, []); byBox.get(l.box).push(l); }
+    const all = sortBoxes(inv.boxes.filter((b) => byBox.has(b.id)));
+    const fin = new Set(all.filter((b) => isBoxDone(inv, b.id, byBox.get(b.id))).map((b) => b.id));
+    const selecting = !!ui.sel;
+    if (selecting) for (const id of [...ui.sel]) if (!byBox.has(id) || fin.has(id)) ui.sel.delete(id);
+    const shown = () => all.filter((b) => {
+      const st = selecting ? 'faltan' : ui.estado;
+      if (st !== 'todas' && fin.has(b.id) !== (st === 'fin')) return false;
+      if (!ui.boxQ) return true;
+      return U.matches(ui.boxQ, b.name) || byBox.get(b.id).some((l) => U.matches(ui.boxQ, l.code, l.name, l.client));
+    });
     const listHtml = () => {
-      const vl = visLines(inv);
-      const bx = sortBoxes(visBoxes(inv)).filter((b) => {
-        if (!ui.boxQ) return true;
-        return U.matches(ui.boxQ, b.name) || vl.some((l) => l.box === b.id && U.matches(ui.boxQ, l.code, l.name, l.client));
-      });
-      if (!bx.length) return '<div class="empty">Sin resultados.</div>';
+      const bx = shown();
+      if (!bx.length) return `<div class="empty">${ui.boxQ ? 'Sin resultados.' : selecting || ui.estado === 'faltan' ? 'No falta ninguna caja.' : 'Todavía no hay cajas terminadas.'}</div>`;
       return bx.map((b) => {
-        const ls = vl.filter((l) => l.box === b.id);
+        const ls = byBox.get(b.id);
         const done = ls.filter((l) => l.found != null).length;
         const cl = [...new Set(ls.map((l) => l.client).filter(Boolean))];
-        return `<div class="card row" style="padding:0">
-          <a class="grow" href="#/cajas/caja/${enc(b.id)}" style="padding:10px 12px;color:var(--ink)">
-            <div class="row" style="justify-content:space-between"><span class="bold">${U.esc(b.name)}</span><span class="small muted"><b style="color:var(--ink)">${done}</b> / ${ls.length}</span></div>
+        const body = `<div class="row" style="justify-content:space-between"><span class="bold">${U.esc(b.name)} ${fin.has(b.id) ? '<span class="tag tag--sum">✓ Terminada</span>' : ''}</span><span class="small muted"><b style="color:var(--ink)">${done}</b> / ${ls.length}</span></div>
             <div class="bar bar--s" style="margin:6px 0"><div style="width:${ls.length ? Math.round(done / ls.length * 100) : 0}%"></div></div>
-            <div class="xs muted">${cl.length ? U.esc(cl.slice(0, 3).join(', ')) + (cl.length > 3 ? ` +${cl.length - 3}` : '') : 'Sin cliente'}</div>
-          </a>
+            <div class="xs muted">${cl.length ? U.esc(cl.slice(0, 3).join(', ')) + (cl.length > 3 ? ` +${cl.length - 3}` : '') : 'Sin cliente'}</div>`;
+        if (selecting) return `<label class="card row" style="padding:10px 12px;cursor:pointer"><input type="checkbox" data-ch="pick" data-id="${U.esc(b.id)}" ${ui.sel.has(b.id) ? 'checked' : ''} style="width:22px;height:22px;flex-shrink:0;accent-color:var(--teal)"><span class="grow">${body}</span></label>`;
+        return `<div class="card row" style="padding:0">
+          <a class="grow" href="#/cajas/caja/${enc(b.id)}" style="padding:10px 12px;color:var(--ink)">${body}</a>
           <button class="iconbtn iconbtn--light" data-act="ren" data-id="${U.esc(b.id)}" aria-label="Editar nombre de la caja">${U.I.edit}</button>
         </div>`;
       }).join('');
     };
+    const footText = () => (ui.sel.size ? `Completar ${ui.sel.size} ${ui.sel.size === 1 ? 'caja' : 'cajas'}` : 'Marcá las cajas');
+    const draw = () => {
+      document.getElementById('lst').innerHTML = listHtml();
+      const go = document.getElementById('selGo');
+      if (go) { go.textContent = footText(); go.disabled = !ui.sel.size; }
+    };
     const p = progress(inv);
+    const nFin = fin.size, nFal = all.length - fin.size;
     App.render(`
       <div class="top">${App.hdr({ back: '#/cajas', kicker: 'Inventario - Cajas · Cargar', title: 'Cajas', right: `<div class="hdr__count"><b>${U.nf(p.done)} / ${U.nf(p.total)}</b>líneas</div>` })}
-      <div class="toolbar"><label class="search">${U.I.search}<input data-in="q" placeholder="Buscar caja, código o cliente" value="${U.esc(ui.boxQ)}" aria-label="Buscar"></label></div></div>
-      <div class="pad stack-s" id="lst">${listHtml()}</div>`,
+      <div class="toolbar"><label class="search">${U.I.search}<input data-in="q" placeholder="Buscar caja, código o cliente" value="${U.esc(ui.boxQ)}" aria-label="Buscar"></label>
+        ${selecting ? `<div class="row"><span class="small grow">Marcá las cajas ya inventariadas.</span><button class="pill" data-act="all">Marcar todas</button></div>`
+          : `<div class="seg">${[['faltan', `Faltan (${nFal})`], ['fin', `Terminadas (${nFin})`], ['todas', `Todas (${all.length})`]].map(([k, t]) => `<button class="${ui.estado === k ? 'on' : ''}" data-act="estado" data-v="${k}">${t}</button>`).join('')}</div>
+        ${nFal ? `<button class="btn btn--s" data-act="selOn">${U.I.check}Completar varias cajas</button>` : ''}`}
+      </div></div>
+      <div class="pad stack-s" id="lst">${listHtml()}</div>
+      ${selecting ? `<div class="footer-bar row" style="margin-top:auto"><button class="btn grow" data-act="selOff">Cancelar</button><button class="btn btn--teal grow" id="selGo" data-act="selGo" ${ui.sel.size ? '' : 'disabled'}>${footText()}</button></div>` : ''}`,
     {
-      acts: { ren: (el) => renameBox(inv, el.dataset.id) },
-      ins: { q: (el) => { ui.boxQ = el.value; document.getElementById('lst').innerHTML = listHtml(); } }
+      acts: {
+        ren: (el) => renameBox(inv, el.dataset.id),
+        estado: (el) => { ui.estado = el.dataset.v; App.refresh(); },
+        selOn: () => { ui.sel = new Set(); App.refresh(); },
+        selOff: () => { ui.sel = null; App.refresh(); },
+        // "Marcar todas" respeta la búsqueda; si ya están todas marcadas, las desmarca
+        all: () => { const ids = shown().map((b) => b.id); const on = ids.every((id) => ui.sel.has(id)); ids.forEach((id) => (on ? ui.sel.delete(id) : ui.sel.add(id))); draw(); },
+        selGo: async () => {
+          if (!ui.sel.size || !(await completeBoxes(inv, [...ui.sel]))) return;
+          ui.sel = null; ui.estado = 'faltan'; ui.boxQ = ''; App.refresh();
+        }
+      },
+      ins: { q: (el) => { ui.boxQ = el.value; draw(); } },
+      chs: { pick: (el) => { if (el.checked) ui.sel.add(el.dataset.id); else ui.sel.delete(el.dataset.id); draw(); } }
     });
   }
 
@@ -389,20 +497,24 @@
     const inv = needActive(); if (!inv) return;
     const b = boxById(inv, boxId);
     if (!b) { App.go('#/cajas/lista'); return; }
-    const all = visLines(inv).filter((l) => l.box === boxId);
-    const rowHtml = (l) => `<div class="item" data-row="${l.id}">
+    const all = boxLines(inv, boxId);
+    const marked = isMarked(inv, boxId);
+    const rowHtml = (l) => { const nObs = obsOf(inv, l.id).length; return `<div class="item" data-row="${l.id}">
         <div class="dot ${l.found != null ? 'dot--on' : ''}"></div>
         <div class="grow">
-          <div class="row-wrap"><span class="item__code">${U.esc(l.code)}</span><span class="tag tag--ubic">${typeOf(l.code)}</span>${l.movedIn ? '<span class="tag tag--add">Movido</span>' : ''}</div>
+          <div class="row-wrap"><span class="item__code">${U.esc(l.code)}</span><span class="tag tag--ubic">${typeOf(l.code)}</span>${l.added ? '<span class="tag tag--add">Agregado</span>' : ''}${l.movedIn ? '<span class="tag tag--add">Movido</span>' : ''}</div>
           <div class="item__name">${U.esc(l.name)}</div>
           ${l.client ? `<div class="xs" style="color:var(--teal-dark);font-weight:600;margin-top:2px">${U.esc(l.client)}</div>` : ''}
           <div class="item__meta">Sistema <b>${U.nf(l.sys)}</b> · <span data-diff>${diffHtml(l)}</span></div>
         </div>
         <div class="stack-s" style="align-items:flex-end;gap:6px">
           <button class="qtybox ${l.found == null ? 'qtybox--empty' : ''}" data-act="suma" data-id="${l.id}" aria-label="Cargar o sumar cantidad">${l.found == null ? '—' : U.nf(l.found, 0, 3)}</button>
-          <button class="btn btn--s" data-act="move" data-id="${l.id}" ${l.found ? '' : 'disabled'} style="min-height:30px">${U.I.move}Mover</button>
+          <div class="row" style="gap:6px">
+            <button class="obsbtn ${nObs ? 'obsbtn--on' : ''}" data-act="obs" data-id="${l.id}" aria-label="Observaciones">${nObs ? 'OBS ' + nObs : 'OBS'}</button>
+            <button class="btn btn--s" data-act="move" data-id="${l.id}" ${l.found ? '' : 'disabled'} style="min-height:30px">${U.I.move}Mover</button>
+          </div>
         </div>
-      </div>`;
+      </div>`; };
     const listHtml = () => {
       let rows = all.filter((l) => U.matches(ui.q, l.code, l.name, l.client));
       if (ui.pend) rows = rows.filter((l) => l.found == null);
@@ -417,12 +529,18 @@
         <div class="toolbar">
           <label class="search">${U.I.search}<input data-in="q" placeholder="Buscar código, nombre o cliente" value="${U.esc(ui.q)}" aria-label="Buscar"></label>
           <div class="row"><button class="pill on" data-act="sort" style="min-width:112px">${U.SORTS[ui.sort].label}</button><span class="grow"></span><span class="xs muted">${done} / ${all.length} contadas</span><button class="pill ${ui.pend ? 'on' : ''}" data-act="pend">Pendientes</button></div>
+          ${marked ? `<button class="btn btn--s btn--teal" data-act="reopen">${U.I.check}Caja terminada · tocar para reabrir</button>`
+            : done < all.length ? '<button class="btn btn--s" data-act="complete">Completar caja</button>' : ''}
         </div>
       </div>
-      <div class="list" id="lst">${listHtml()}</div>`,
+      <div class="list" id="lst">${listHtml()}</div>
+      <div class="footer-bar" style="margin-top:auto"><a class="btn btn--dashed btn--block" href="#/cajas/caja/${enc(boxId)}/agregar">${U.I.plus}Agregar artículo no listado</a></div>`,
     {
       acts: {
         ren: () => renameBox(inv, boxId),
+        complete: async () => { if (await completeBoxes(inv, [boxId])) App.refresh(); },
+        reopen: () => reopenBox(inv, boxId),
+        obs: (el) => App.go('#/cajas/obs/' + enc(el.dataset.id)),
         sort: (el) => { ui.sort = (ui.sort + 1) % 4; el.textContent = U.SORTS[ui.sort].label; document.getElementById('lst').innerHTML = listHtml(); },
         pend: (el) => { ui.pend = !ui.pend; el.classList.toggle('on', ui.pend); document.getElementById('lst').innerHTML = listHtml(); },
         move: (el) => App.go('#/cajas/mover/' + enc(el.dataset.id)),
@@ -498,7 +616,7 @@
             const t = rest.reduce((a, e) => a + e.v, 0);
             if (U.round(t, 3) < 0) { U.toast('No se puede: esas unidades se movieron a otra caja. Deshacé el movimiento en Resumen.'); return; }
             l.sums = rest; l.found = sumOf(l);
-            if (!l.sums.length) l.found = null;
+            if (!l.sums.length) { l.found = null; if (inv.done) delete inv.done[l.box]; } // vuelve a faltar: la caja ya no está terminada
             save(); draw();
           }
         },
@@ -514,6 +632,149 @@
       });
     };
     draw();
+  }
+
+  /* ---------- Observaciones (igual que en General y Herramentería) ---------- */
+  function screenObs(lineId) {
+    const inv = needActive(); if (!inv) return;
+    const l = inv.lines.find((x) => x.id === lineId);
+    if (!l) { App.go('#/cajas/lista'); return; }
+    const b = boxById(inv, l.box);
+    const chips = ['Etiqueta dañada', 'Mojado', 'Etiqueta ilegible', 'En otra caja', 'Mezclado con otro código', 'Obsoleto'];
+    const draw = () => {
+      const list = obsOf(inv, l.id);
+      App.render(`
+        <div class="sumhead">
+          <button class="closebtn" data-act="close">${U.I.check}Cerrar observaciones</button>
+          <div>
+            <div class="hdr__kicker" style="text-transform:none">Inventario - Cajas · ${U.esc(b ? b.name : '')}</div>
+            <div class="row" style="gap:6px;margin-top:2px"><span class="code code--dark" style="font-size:15px">${U.esc(l.code)}</span><span class="tag tag--m2">${typeOf(l.code)}</span></div>
+            <div style="font-size:16px;font-weight:600">${U.esc(l.name)}</div>
+            ${l.client ? `<div class="xs" style="color:var(--amber);font-weight:600">${U.esc(l.client)}</div>` : ''}
+            <div class="hdr__sub" style="margin-top:2px">Sistema: <b style="color:#fff">${U.nf(l.sys, 0, 3)}</b></div>
+          </div></div>
+        <div class="toolbar">
+          <label class="field">Observación<input class="input" id="oT" placeholder="Ej. Etiqueta dañada" autocomplete="off" data-enter="add"></label>
+          <div class="chips">${chips.map((c) => `<button class="pill" data-act="chip" data-v="${U.esc(c)}">${U.esc(c)}</button>`).join('')}</div>
+          <div class="row" style="align-items:flex-end">
+            <label class="field grow">Cantidad · opcional<input class="input input--big" id="oQ" inputmode="decimal" placeholder="Sin cantidad" autocomplete="off" data-enter="add"></label>
+            <button class="btn btn--teal" style="min-height:52px" data-act="add">${U.I.plus}Agregar</button>
+          </div>
+          <div class="xs muted">La cantidad es informativa: sale en la hoja Observaciones del Excel, no cambia la diferencia.</div>
+        </div>
+        <div class="section-title"><span class="label-up">Historial de observaciones</span><span class="label-up">${list.length}</span></div>
+        <div class="list" style="margin:0 16px 20px;border:1px solid var(--line);border-radius:12px;overflow:hidden">
+          ${list.length ? list.map((o, i) => `<div class="entry"><span class="small muted" style="width:22px">${i + 1}.</span>
+            <div class="grow"><div>${U.esc(o.text)}</div><div class="xs muted">${U.fmtDateTime(o.at)}</div></div>
+            <span class="mono" style="text-align:right">${o.q == null ? '—' : U.nf(o.q, 0, 3)}</span>
+            <button class="iconbtn iconbtn--danger" data-act="del" data-i="${i}" aria-label="Borrar esta observación">${U.I.trash}</button></div>`).reverse().join('') : '<div class="empty">Sin observaciones para este artículo.</div>'}
+        </div>`,
+      {
+        acts: {
+          close: () => App.back('#/cajas/caja/' + enc(l.box)),
+          chip: (el) => { document.getElementById('oT').value = el.dataset.v; document.getElementById('oQ').focus(); },
+          add: () => {
+            const t = document.getElementById('oT').value.trim();
+            if (!t) { U.toast('Escribí la observación'); return; }
+            const qr = document.getElementById('oQ').value;
+            const q = U.isBlank(qr) ? null : U.parseNum(qr);
+            if (q != null && !Number.isFinite(q)) { U.toast('Cantidad inválida'); return; }
+            inv.obs = inv.obs || {};
+            (inv.obs[l.id] = inv.obs[l.id] || []).push({ text: t, q, at: Date.now() });
+            save(); draw();
+          },
+          del: (el) => { const o = inv.obs[l.id]; o.splice(+el.dataset.i, 1); if (!o.length) delete inv.obs[l.id]; save(); draw(); }
+        }
+      });
+    };
+    draw();
+  }
+
+  /* ---------- Agregar artículo no listado ---------- */
+  function screenAgregar(boxId) {
+    const inv = needActive(); if (!inv) return;
+    const b = boxById(inv, boxId);
+    if (!b) { App.go('#/cajas/lista'); return; }
+    const backH = '#/cajas/caja/' + enc(boxId);
+    const same = (x, y) => U.norm(x) === U.norm(y);
+    // Clientes con los que ese código ya figura en este inventario
+    const clientsOf = (code) => [...new Set(inv.lines.filter((l) => same(l.code, code)).map((l) => l.client).filter(Boolean))];
+    const openIfExists = (code) => {
+      const ex = boxLines(inv, boxId).find((l) => same(l.code, code));
+      if (!ex) return false;
+      U.toast('Ese código ya está en esta caja'); App.go('#/cajas/suma/' + enc(ex.id));
+      return true;
+    };
+    const createLine = (code, name, client) => {
+      const line = { id: U.uid(), code, name, client: client || '', box: boxId, sys: 0, found: null, added: true };
+      inv.lines.push(line); save();
+      ui.addQ = ''; ui.addNew = null;
+      U.toast('Artículo agregado: cargá la cantidad');
+      App.go('#/cajas/suma/' + enc(line.id));
+    };
+    const pick = async (code) => {
+      const x = BD.lookup(code);
+      if (openIfExists(x.code)) return;
+      const cl = clientsOf(x.code);
+      let client = cl[0] || '';
+      // Los ESI no llevan cliente. En los demás se pregunta solo si no se sabe cuál es.
+      if (cl.length !== 1 && typeOf(x.code) !== 'ESI') {
+        client = await U.prompt('Cliente de ' + x.code, 'Cliente (opcional)', client, 'Agregar');
+        if (client == null) return;
+      }
+      createLine(x.code, x.name, client);
+    };
+    const resHtml = () => {
+      if (ui.addQ.trim().length < 2) return '<div class="empty">Escribí al menos 2 letras o números.</div>';
+      const seen = new Set();
+      const uniq = S.bd.rows.filter((x) => U.matches(ui.addQ, x.code, x.name)).filter((x) => (seen.has(x.code) ? false : seen.add(x.code)));
+      const sorted = U.sortBy(uniq, 0).slice(0, 40);
+      if (!sorted.length) return '<div class="empty">No está en la Base de Datos. Podés crearlo abajo.</div>';
+      return sorted.map((x) => `<button class="rowlink" data-act="pick" data-code="${U.esc(x.code)}" style="min-height:52px"><div class="grow"><div class="xs"><span class="code">${U.esc(x.code)}</span> · ${U.esc(x.um)}</div><div class="small">${U.esc(x.name)}</div></div>${U.I.plus}</button>`).join('') +
+        (uniq.length > 40 ? `<div class="empty">… ${uniq.length - 40} más. Afiná la búsqueda.</div>` : '');
+    };
+    const nw = ui.addNew;
+    App.render(`
+      <div class="top">${App.hdr({ back: backH, restore: true, kicker: 'Agregar artículo no listado', title: U.esc(b.name) })}
+      <div class="toolbar">
+        <label class="search">${U.I.search}<input data-in="q" placeholder="Buscar en la Base de Datos" value="${U.esc(ui.addQ)}" aria-label="Buscar en la Base de Datos"></label>
+        <div class="xs muted">Se agrega a esta caja con Sistema = 0. Después cargás la cantidad.</div>
+      </div></div>
+      <div class="list" id="lst">${resHtml()}</div>
+      <div class="pad stack-s" style="border-top:1px solid var(--line-2)">
+        <div class="bold small">¿No está en la Base de Datos?</div>
+        ${nw ? `
+          <label class="field">Código<input class="input mono" data-in="nc" value="${U.esc(nw.code)}" autocapitalize="characters" autocomplete="off"></label>
+          <label class="field">Nombre<input class="input" data-in="nn" value="${U.esc(nw.name)}"></label>
+          <label class="field">Cliente (opcional)<input class="input" data-in="nk" value="${U.esc(nw.client)}"></label>
+          <div class="chips">${BD.UMS.map((x) => `<button class="chip ${nw.um === x ? 'on' : ''}" data-act="num" data-v="${x}">${x}</button>`).join('')}</div>
+          <button class="btn btn--dark" data-act="create">Crear y agregar</button>
+          <div class="xs muted">Queda guardado también en la Base de Datos (sin el cliente).</div>`
+        : '<button class="btn btn--dashed" data-act="newf">Crear artículo nuevo (Código · Nombre · UM)</button>'}
+      </div>`,
+    {
+      acts: {
+        pick: (el) => pick(el.dataset.code),
+        newf: () => { ui.addNew = { code: '', name: '', client: '', um: 'UND' }; App.refresh(); },
+        num: (el) => { nw.um = el.dataset.v; App.refresh(); },
+        create: () => {
+          let code = U.code(nw.code).toUpperCase();
+          const name = nw.name.trim();
+          if (!code || !name) { U.toast('Completá código y nombre'); return; }
+          // Si ya estaba en la Base, se usa el artículo de la Base
+          let x = S.bd.rows.find((y) => same(y.code, code));
+          if (!x) { x = { id: U.uid(), code, name, um: nw.um }; S.bd.rows.push(x); DB.save('bd'); BD.invalidate(); }
+          code = x.code;
+          if (openIfExists(code)) { ui.addNew = null; return; }
+          const cl = clientsOf(code);
+          createLine(code, x.name, nw.client.trim() || (cl.length === 1 ? cl[0] : ''));
+        }
+      },
+      ins: {
+        q: (el) => { ui.addQ = el.value; document.getElementById('lst').innerHTML = resHtml(); },
+        nc: (el) => { nw.code = el.value; }, nn: (el) => { nw.name = el.value; }, nk: (el) => { nw.client = el.value; }
+      }
+    });
   }
 
   function screenMove(lineId) {
@@ -559,10 +820,11 @@
           l.found = U.round(l.found - q, 3); l.sys = U.round(l.sys - sysMoved, 3);
           const mid = U.uid(), at = Date.now();
           l.sums.push({ v: -q, at, mid, note: 'Movido a ' + boxById(inv, destId).name });
-          const nl = { id: U.uid(), code: l.code, name: l.name, client: l.client, box: destId, sys: sysMoved, found: q, movedIn: true,
+          const nl = { id: U.uid(), code: l.code, name: l.name, client: l.client, box: destId, sys: sysMoved, found: q, movedIn: true, added: l.added,
             sums: [{ v: q, at, mid, note: 'Movido desde ' + from.name }] };
           inv.lines.push(nl);
           inv.moves.push({ id: mid, at, from: l.id, to: nl.id, qty: q, sysMoved, newBox, destId, code: l.code, name: l.name });
+          if (isGone(inv, l)) moveObs(inv, l.id, nl.id); // se fue todo: las observaciones van con las unidades
           ui.moveNew = ''; ui.moveLine = null;
           save(); U.toast(`Movido a ${boxById(inv, destId).name}`);
           App.back('#/cajas/caja/' + enc(l.box));
@@ -581,6 +843,7 @@
       from.found = U.round((from.found || 0) + m.qty, 3); from.sys = U.round(from.sys + m.sysMoved, 3);
       if (from.sums) from.sums = from.sums.filter((e) => e.mid !== m.id);
     }
+    moveObs(inv, m.to, m.from); // no perder las observaciones de la línea que se borra
     inv.lines = inv.lines.filter((x) => x.id !== m.to);
     if (m.newBox && !inv.lines.some((x) => x.box === m.destId)) inv.boxes = inv.boxes.filter((b) => b.id !== m.destId);
     inv.moves.pop();
@@ -639,5 +902,5 @@
     });
   }
 
-  window.CAJ = { progress, screenMenu, screenIO, screenBoxes, screenBox, screenSuma, screenMove, screenResumen, _analyze: analyze };
+  window.CAJ = { progress, screenMenu, screenIO, screenBoxes, screenBox, screenSuma, screenObs, screenAgregar, screenMove, screenResumen, _analyze: analyze };
 })();

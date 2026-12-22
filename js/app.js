@@ -135,7 +135,7 @@
       </div>
       <div class="pad" style="margin-top:auto;padding-bottom:calc(16px + var(--safe-bottom))">
         <button class="btn btn--block" data-act="share" style="border-color:#25D366;color:#128C7E">${SHARE_ICON}Compartir app</button>
-        <div class="xs muted" style="text-align:center;margin-top:8px">Versión 2.6 · Comparte solo el link de instalación (sin datos)</div>
+        <div class="xs muted" style="text-align:center;margin-top:8px">Versión 2.8 · Comparte solo el link de instalación (sin datos)</div>
       </div>`, { acts: { share: shareApp } });
   }
 
@@ -161,6 +161,8 @@
     [/^cajas\/io$/, () => CAJ.screenIO()],
     [/^cajas\/lista$/, () => CAJ.screenBoxes()],
     [/^cajas\/caja\/([^/]+)$/, (m) => CAJ.screenBox(decodeURIComponent(m[1]))],
+    [/^cajas\/caja\/([^/]+)\/agregar$/, (m) => CAJ.screenAgregar(decodeURIComponent(m[1]))],
+    [/^cajas\/obs\/([^/]+)$/, (m) => CAJ.screenObs(decodeURIComponent(m[1]))],
     [/^cajas\/suma\/([^/]+)$/, (m) => CAJ.screenSuma(decodeURIComponent(m[1]))],
     [/^cajas\/mover\/([^/]+)$/, (m) => CAJ.screenMove(decodeURIComponent(m[1]))],
     [/^cajas\/resumen$/, () => CAJ.screenResumen()]
