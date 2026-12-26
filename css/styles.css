@@ -178,6 +178,14 @@ textarea.input { height: 90px; padding: 10px 12px; resize: none; }
 .tag--add { background: var(--ink); color: var(--amber); font-weight: 700; }
 .obsbtn { height: 32px; min-width: 42px; padding: 0 6px; font-size: 11px; font-weight: 700; border-radius: 6px; border: 1px solid #C9CEC9; background: #fff; color: var(--muted); cursor: pointer; flex-shrink: 0; }
 .obsbtn--on { background: var(--ink); border-color: var(--ink); color: var(--amber); }
+/* Observaciones: casilla "Sumar a la cantidad encontrada" y botón Suma / No suma */
+.obssum { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 7px 12px; border: 1.5px solid #C9CEC9; border-radius: 10px; background: #fff; font-size: 14px; cursor: pointer; }
+.obssum.on { border-color: var(--teal); background: var(--teal-soft); }
+.obssum input { width: 24px; height: 24px; margin: 0; flex-shrink: 0; accent-color: var(--teal); }
+.obssum b, .obssum .xs { display: block; }
+.obstog { height: 40px; padding: 0 10px; border-radius: 20px; border: 1px solid #8A9498; background: #fff; color: var(--muted-2); font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; flex-shrink: 0; }
+.obstog.on { background: var(--teal); border-color: var(--teal); color: #fff; }
+.obsgo { height: 40px; padding: 0 10px; margin-right: 6px; border: 0; border-radius: 6px; background: var(--ink); color: var(--amber); font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; flex-shrink: 0; }
 .qtybox { width: 88px; height: 44px; flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; padding: 0 10px; font-family: var(--mono); font-size: 15px; border: 1px solid #C9CEC9; border-radius: 10px; background: var(--field); color: var(--ink); cursor: pointer; overflow: hidden; white-space: nowrap; }
 .qtybox--empty { color: var(--muted); }
 .qtyinput { width: 92px; height: 44px; text-align: right; padding: 0 10px; font-family: var(--mono); font-size: 16px; border: 1px solid #C9CEC9; border-radius: 10px; background: var(--field); }
@@ -244,3 +252,13 @@ button.kpi { cursor: pointer; }
 table.mini { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.mini td { padding: 6px 4px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
 table.mini td.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+
+/* "1.500": pregunta si el punto separa miles o es una coma */
+.exprev.duda { color: #7A4F00; }
+.askpunto { background: var(--warn-soft); color: var(--warn-ink); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.askpunto button { flex: 1; min-width: 0; min-height: 60px; border-radius: 12px; border: 1px solid var(--warn-ink); background: #fff; color: var(--ink); cursor: pointer; }
+.askpunto button.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+.askpunto button span { display: block; font-size: 12px; }
+.askpunto button .mono { font-size: 18px; font-weight: 600; }
+.btn--dos { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-height: 58px; padding: 8px 14px; text-align: left; }
+.btn--dos span { font-size: 13px; font-weight: 400; color: var(--muted-2); }

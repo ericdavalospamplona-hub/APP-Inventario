@@ -40,10 +40,102 @@
     }
     return { v: U.round(total, 6), ex: /[*+]/.test(t) ? t.replace(/\*/g, 'x') : '' };
   };
+  /* "1.500" es dudoso: puede ser mil quinientos o uno y medio. Un solo punto seguido de tres cifras.
+     "0.500", "1.234,5" y "1.250.000" no tienen dudas. */
+  const DUDA = /(^|[xX×*+])([1-9]\d{0,2})\.(\d{3})(?=$|[xX×*+])/g;
+  U.dudoso = (str) => String(str == null ? '' : str).replace(/\s/g, '').search(DUDA) >= 0;
+  // Reescribe la cuenta sin dudas: "mil" saca el punto y "dec" lo cambia por coma
+  U.sinDuda = (str, modo) => String(str).replace(/\s/g, '').replace(DUDA, (m, a, b, c) => a + b + (modo === 'mil' ? '' : ',') + c);
+  /* Si la cantidad del campo es dudosa, pregunta debajo del campo y devuelve true.
+     Al elegir, corrige lo escrito y vuelve a intentar con "seguir". */
+  U.preguntaPunto = (inp, seguir) => {
+    const old = document.getElementById('askPunto');
+    if (old) old.remove();
+    if (!U.dudoso(inp.value)) return false;
+    const op = (modo) => U.evalQty(U.sinDuda(inp.value, modo));
+    const mil = op('mil'), dec = op('dec');
+    if (!mil || !dec) return false;
+    const box = document.createElement('div');
+    box.id = 'askPunto'; box.className = 'askpunto'; box.setAttribute('role', 'group');
+    box.innerHTML = `<b>Escribiste ${U.esc(inp.value.trim())}. ¿Cuánto es?</b><div class="row">
+      <button type="button" class="on" data-m1="mil"><span class="mono">${U.nf(mil.v)}</span><span>el punto separa miles</span></button>
+      <button type="button" data-m1="dec"><span class="mono">${U.nf(dec.v)}</span><span>el punto es una coma</span></button></div>`;
+    (inp.closest('.row') || inp.closest('.field')).after(box);
+    inp.addEventListener('input', () => box.remove(), { once: true });
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-m1]');
+      if (!b) return;
+      e.preventDefault(); e.stopPropagation();
+      inp.value = U.sinDuda(inp.value, b.getAttribute('data-m1'));
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      seguir();
+    });
+    box.scrollIntoView({ block: 'nearest' });
+    return true;
+  };
+  U.TXT_DUDA = 'Hay un punto: te pregunto al cargar';
   U.prettyEx = (ex) => String(ex).replace(/x/g, ' × ').replace(/\+/g, ' + ');
   // Fila de ayuda bajo el campo de cantidad: resultado en vivo y botones × y +
   U.exHelp = (extra) => `<div class="exhelp"><span class="exprev" id="exPrev">${extra || 'Podés escribir una cuenta: 12x25+3'}</span>
     <button type="button" class="exkey" data-act="exkey" data-v="x" aria-label="Multiplicar">×</button><button type="button" class="exkey" data-act="exkey" data-v="+" aria-label="Sumar">+</button></div>`;
+  /* ---------- Observaciones (común a General, Herramentería y Cajas) ----------
+     Una observación con cantidad puede sumarse o no a lo encontrado. Si suma, o.suma = true y hay una
+     carga con el mismo o.id (en la carga, "oid") en el historial de suma: así el total sale de un solo lugar. */
+  const oEl = (id) => document.getElementById(id);
+  U.obsForm = {
+    html: (isTon, um) => `<div class="row" style="align-items:flex-end">
+        <label class="field grow">Cantidad${isTon ? ' (KG, se pasa a TON)' : um ? ' (' + U.esc(um) + ')' : ''} · opcional<input class="input input--big" id="oQ" inputmode="decimal" placeholder="Ej. 12x25+3" autocomplete="off" data-enter="add" data-in="oprev"></label>
+        <button class="btn btn--teal" style="min-height:52px" data-act="add">${U.I.plus}Agregar</button>
+      </div>
+      ${U.exHelp('')}
+      <label class="obssum"><input type="checkbox" id="oS" data-ch="osum"><span class="grow"><b>Sumar a la cantidad encontrada</b><span class="xs" id="oSt">Sin marcar, queda solo como dato</span></span></label>`,
+    /* Resultado de la cuenta en vivo y cómo queda el total si se suma */
+    update: (total, isTon) => {
+      const v = oEl('oQ').value, q = U.evalQty(v), on = oEl('oS').checked;
+      const p = oEl('exPrev');
+      p.className = 'exprev' + (!v ? '' : q ? ' ok' : ' bad');
+      const base = q && (q.ex ? `${U.prettyEx(q.ex)} = ${U.nf(q.v, 0, 3)}` : `= ${U.nf(q.v, 0, 3)}`);
+      if (q && U.dudoso(v)) {
+        p.className = 'exprev duda'; p.textContent = U.TXT_DUDA;
+        oEl('oS').closest('.obssum').classList.toggle('on', on);
+        oEl('oSt').textContent = on ? 'Se suma cuando elijas la cantidad' : 'Sin marcar, queda solo como dato';
+        return;
+      }
+      p.textContent = !v ? 'Podés escribir una cuenta: 12x25+3' : !q ? 'Cuenta incompleta' : isTon ? `${base} kg = ${U.nf(q.v / 1000, 0, 6)} TON` : base;
+      oEl('oS').closest('.obssum').classList.toggle('on', on);
+      const fin = q && U.round((total || 0) + (isTon ? q.v / 1000 : q.v), 3);
+      oEl('oSt').textContent = !on ? 'Sin marcar, queda solo como dato' : !q ? 'Falta la cantidad a sumar'
+        : total == null ? `El total queda en ${U.nf(fin)}` : `El total pasa de ${U.nf(total)} a ${U.nf(fin)}`;
+    },
+    exkey: (el) => { const i = oEl('oQ'); i.value += el.dataset.v; i.dispatchEvent(new Event('input', { bubbles: true })); i.focus(); },
+    /* Lee el formulario; devuelve la observación o null (y avisa qué falta) */
+    read: (isTon) => {
+      const text = oEl('oT').value.trim(), raw = oEl('oQ').value, suma = oEl('oS').checked;
+      if (!text) { U.toast('Escribí la observación'); return null; }
+      const q = U.evalQty(raw);
+      if (!U.isBlank(raw) && !q) { U.toast('Ingresá una cantidad o una cuenta completa'); return null; }
+      if (suma && !q) { U.toast('Falta la cantidad a sumar'); return null; }
+      if (U.preguntaPunto(oEl('oQ'), () => App.acts.add())) return null;
+      const o = { id: U.uid(), text, q: q ? q.v : null, at: Date.now() };
+      if (q && isTon) { o.kg = q.v; o.q = U.round(q.v / 1000, 6); }
+      if (q && q.ex) o.ex = q.ex;
+      return { o, suma };
+    },
+    /* Redibuja sin perder lo que se estaba escribiendo */
+    keep: (draw) => {
+      const t = oEl('oT').value, q = oEl('oQ').value, s = oEl('oS').checked;
+      draw();
+      oEl('oT').value = t; oEl('oQ').value = q; oEl('oS').checked = s;
+      oEl('oQ').dispatchEvent(new Event('input', { bubbles: true }));
+    },
+    toggle: (o, i) => (o.q == null || o.q < 0 ? '' : `<button class="obstog ${o.suma ? 'on' : ''}" data-act="tog" data-i="${i}" aria-pressed="${!!o.suma}">${o.suma ? '✓ Suma' : 'No suma'}</button>`),
+    cuenta: (o, isTon) => (o.ex ? ` · Cuenta: ${U.esc(U.prettyEx(o.ex))}${isTon ? ' kg' : ''}` : ''),
+    /* Carga que se agrega al historial de suma */
+    entry: (o) => Object.assign({ v: o.q, at: Date.now(), oid: o.id, note: 'Observación: ' + o.text }, o.kg != null ? { kg: o.kg } : {}, o.ex ? { ex: o.ex } : {}),
+    /* Total de las cargas que vienen de observaciones */
+    total: (entries) => U.round((entries || []).reduce((a, e) => a + (e.oid ? e.v : 0), 0), 6),
+    split: (v, ob) => (ob ? `Contado ${U.nf(U.round(v - ob, 6))} + OBS ${U.nf(ob)}` : '')
+  };
   U.parseNum = (v) => {
     if (typeof v === 'number') return v;
     if (U.isBlank(v)) return NaN;
@@ -53,7 +145,23 @@
     return Number(s);
   };
   /* Número leído desde Excel (puede venir como número o texto). */
-  U.cellNum = (v) => (typeof v === 'number' ? v : U.parseNum(v));
+  U.cellNum = (v, modo) => (typeof v === 'number' ? v : U.parseNum(modo && U.dudoso(v) ? U.sinDuda(v, modo) : v));
+  /* Cantidades que vienen como texto con un punto dudoso ("1.500"): pregunta una sola vez cómo leerlas.
+     dudas = [{ code, t }]. Devuelve 'mil', 'dec' o null si se cancela. */
+  U.preguntaPuntoExcel = (dudas) => new Promise((res) => {
+    let r = null;
+    const n = dudas.length, v = (t, modo) => String(U.cellNum(t, modo)).replace('.', ',');
+    U.modal(`<h3>${n === 1 ? '1 cantidad dudosa' : `${U.nf(n)} cantidades dudosas`}</h3>
+      <div class="notice notice--warn">${n === 1 ? 'Viene' : 'Vienen'} en el Excel como texto con un punto. Elegí cómo leerlas. Se aplica a todas.</div>
+      <button class="btn btn--dos" data-m="mil"><b>El punto separa miles</b><span>${U.esc(dudas[0].t)} se lee ${v(dudas[0].t, 'mil')}</span></button>
+      <button class="btn btn--dos" data-m="dec"><b>El punto es una coma</b><span>${U.esc(dudas[0].t)} se lee ${v(dudas[0].t, 'dec')}</span></button>
+      <table class="mini">${dudas.slice(0, 8).map((d) => `<tr><td><span class="code">${U.esc(d.code)}</span></td><td class="num">${U.esc(d.t)}</td></tr>`).join('')}</table>
+      ${n > 8 ? `<div class="xs muted">… y ${U.nf(n - 8)} más.</div>` : ''}
+      <button class="btn" data-m="cancel">Cancelar la importación</button>`, (a) => { r = a; });
+    const m = document.getElementById('modal');
+    const obs = new MutationObserver(() => { if (m.hidden) { obs.disconnect(); res(r); } });
+    obs.observe(m, { attributes: true, attributeFilter: ['hidden'] });
+  });
 
   U.natCmp = (a, b) => String(a).localeCompare(String(b), 'es', { numeric: true, sensitivity: 'base' });
 
@@ -173,19 +281,21 @@
     const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar ' + src));
     document.head.appendChild(s);
   });
+  // Devuelve false si la persona cancela al elegir dónde compartirlo
   U.saveBlob = async (blob, fileName) => {
     try {
       const file = new File([blob], fileName, { type: blob.type });
       const mobile = /iphone|ipad|ipod|android/i.test(navigator.userAgent);
       if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], title: fileName });
-        return;
+        return true;
       }
-    } catch (e) { if (e && e.name === 'AbortError') return; }
+    } catch (e) { if (e && e.name === 'AbortError') return false; }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = fileName; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+    return true;
   };
 
   /* Hoja con anchos de columna razonables */

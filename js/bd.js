@@ -251,6 +251,8 @@
             if (!e.name.trim()) { U.toast('Falta el nombre'); return; }
             let ancho = null;
             if (e.um === 'M2' && e.m2tipo && e.m2tipo !== 'A') {
+              const ai = document.querySelector('[data-in="ancho"]');
+              if (ai && U.preguntaPunto(ai, () => App.acts.save())) return;
               ancho = U.parseNum(e.ancho);
               if (!Number.isFinite(ancho) || ancho <= 0) { U.toast('Ingresá el ancho en mm'); return; }
             }

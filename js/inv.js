@@ -38,6 +38,8 @@
     return U.round(t, 4);
   }
   const countOf = (inv, line) => valueOfCount(inv.counts[line.id]);
+  // Parte de lo encontrado que viene de observaciones que suman
+  const obsQty = (inv, line) => U.obsForm.total((inv.counts[line.id] || {}).entries);
   function progress(inv) {
     let done = 0;
     for (const l of inv.lines) if (countOf(inv, l) != null) done++;
@@ -76,14 +78,14 @@
   }
 
   /* ---------- Importar ---------- */
-  function parseInventory(mod, rows) {
+  function parseInventory(mod, rows, modo) {
     const h = rows.findIndex((r) => r && U.norm(r[0]).startsWith('CODIGO'));
     if (h < 0 || h > 10) return { fatal: 'No encontré el encabezado. La primera columna debe llamarse “Código”.' };
     const hdr = (rows[h] || []).map(U.norm);
     const exp = ['CODIGO', 'NOMBRE', 'ALMACEN', 'UBICACION', 'DISPONIBLE'];
     const bad = exp.filter((x, i) => !(hdr[i] || '').startsWith(x));
     if (bad.length) return { fatal: `Las columnas A–E deben ser: Código · Nombre del producto · Almacén · Ubicación · Disponible. Se leyó: ${(rows[h] || []).slice(0, 5).map((v) => '“' + U.esc(v == null ? '' : v) + '”').join(', ')}` };
-    const lines = [], errors = [], ids = new Set(), grouped = new Map();
+    const lines = [], errors = [], dudas = [], ids = new Set(), grouped = new Map();
     let desv = 0;
     for (let i = h + 1; i < rows.length; i++) {
       const r = rows[i] || [];
@@ -92,11 +94,12 @@
       const name = U.isBlank(r[1]) ? '' : String(r[1]).trim();
       const alm = U.code(r[2]).toUpperCase();
       const ubic = U.code(r[3]);
-      const sys = U.cellNum(r[4]);
+      const sys = U.cellNum(r[4], modo);
       if (!code) { errors.push(`Fila ${i + 1}: falta el código.`); continue; }
       if (!alm) { errors.push(`Fila ${i + 1} (${code}): falta el almacén.`); continue; }
       if (!Number.isFinite(sys)) { errors.push(`Fila ${i + 1} (${code}): disponible inválido “${r[4] == null ? '' : r[4]}”.`); continue; }
       if (mod === 'gen' && U.norm(code).startsWith('DESV')) { desv++; continue; }
+      if (typeof r[4] === 'string' && U.dudoso(r[4])) dudas.push({ code, t: r[4].trim() });
       if (isGrouped(mod, alm)) {
         const k = alm + '|' + code;
         if (!grouped.has(k)) {
@@ -117,7 +120,7 @@
     const warnings = [];
     if (mod === 'gen' && almacenes.length === 1 && almacenes[0] === 'DCEN') warnings.push('El archivo tiene solo el almacén DCEN: parece el Excel de Herramentería.');
     if (mod === 'her' && almacenes.length > 1) warnings.push(`El archivo tiene ${almacenes.length} almacenes (${almacenes.slice(0, 6).join(', ')}${almacenes.length > 6 ? '…' : ''}): parece el Excel del Inventario General.`);
-    return { lines, errors, warnings, almacenes, desv };
+    return { lines, errors, warnings, almacenes, desv, dudas };
   }
 
   async function importFile(mod) {
@@ -141,8 +144,13 @@
       });
       if (!sheet) return;
     }
-    const p = parseInventory(mod, U.rows(wb.Sheets[sheet]));
+    let p = parseInventory(mod, U.rows(wb.Sheets[sheet]));
     if (p.fatal) { U.modal(`<h3>Formato no reconocido</h3><div class="notice notice--bad">${p.fatal}</div><button class="btn btn--dark" data-m="cancel">Entendido</button>`); return; }
+    if (p.dudas.length) {
+      const modo = await U.preguntaPuntoExcel(p.dudas);
+      if (!modo) return;
+      p = parseInventory(mod, U.rows(wb.Sheets[sheet]), modo);
+    }
     const ubics = new Set(p.lines.map((l) => l.alm + '|' + l.ubic)).size;
     const falt = new Set(p.lines.filter((l) => !BD.lookup(l.code)).map((l) => l.code)).size;
     U.modal(`
@@ -177,8 +185,9 @@
     if (!o || !o.length) return '';
     return o.map((x) => {
       if (x.q == null) return x.text;
-      if (x.kg != null) return `${x.text} (${U.nf(x.q, 0, 3)} TON = ${U.nf(x.kg, 0, 3)} kg)`;
-      return `${x.text} (${U.nf(x.q, 0, 3)}${um ? ' ' + um : ''})`;
+      const s = x.suma ? ', sumado' : '';
+      if (x.kg != null) return `${x.text} (${U.nf(x.q, 0, 3)} TON = ${U.nf(x.kg, 0, 3)} kg${s})`;
+      return `${x.text} (${U.nf(x.q, 0, 3)}${um ? ' ' + um : ''}${s})`;
     }).join('; ');
   }
   const bobEq = (ml) => plain(ml / 1000);
@@ -520,6 +529,7 @@
           </div>
           <div class="item__name">${U.esc(l.name)}</div>
           <div class="item__meta">Sistema <b>${U.nf(l.sys, 0, 3)}</b> ${U.esc(um || 'sin UM')} · ${diffHtml(v, l.sys)}</div>
+          ${obsQty(inv, l) ? `<div class="xs" style="color:var(--teal-dark);font-weight:600;margin-top:2px">Incluye ${U.nf(obsQty(inv, l))} ${U.esc(um)} de OBS</div>` : ''}
         </div>
         <button class="obsbtn ${nObs ? 'obsbtn--on' : ''}" data-act="obs" data-id="${U.esc(l.id)}" aria-label="Observaciones">${nObs ? 'OBS ' + nObs : 'OBS'}</button>
         <button class="qtybox ${v == null ? 'qtybox--empty' : ''}" data-act="suma" data-id="${U.esc(l.id)}" aria-label="Cargar o sumar cantidad">${v == null ? '—' : U.nf(v, 0, 3)}</button>
@@ -619,18 +629,23 @@
     save(mod);
   }
   const closeTo = (mod) => () => App.back(ui[mod].lastList || MODS[mod].home);
+  const obsRow = (n, e) => `<div class="entry"><span class="small muted" style="width:24px">${n}.</span><span class="grow mono" style="font-size:16px">+ ${e.kg != null ? U.nf(e.kg, 0, 3) + ' kg' : U.nf(e.v, 0, 3)}<br><span class="xs muted" style="font-family:var(--sans)">${U.esc(e.note)}</span></span>${e.kg != null ? `<span class="xs muted">${U.nf(e.v, 0, 3)} TON</span>` : ''}<button class="obsgo" data-act="obs">Ver OBS</button></div>`;
   const entryRow = (n, text, sub, i) => `<div class="entry"><span class="small muted" style="width:24px">${n}.</span><span class="grow mono" style="font-size:16px">${text}</span>${sub ? `<span class="xs muted">${sub}</span>` : ''}<button class="iconbtn iconbtn--danger" data-act="del" data-i="${i}" aria-label="Borrar esta carga">${U.I.trash}</button></div>`;
+
+  // Cargas hechas antes por anchos o por bobinas: pasan a la suma común con su valor en M2
+  function toSimple(mod, ctx) {
+    const c = ctx.inv.counts[ctx.line.id];
+    if (!c || !c.entries.length || (c.kind !== 'anchos' && c.kind !== 'bobinas')) return;
+    const m2 = (e) => (c.kind === 'anchos' ? entryM2Anchos(e) : entryMetrosBob(e) * e.w / 1000);
+    c.entries = c.entries.map((e) => ({ v: Math.round(m2(e) * 1000) / 1000, at: e.at }));
+    c.kind = 'simple'; save(mod);
+  }
 
   function screenSuma(mod, lineId) {
     const ctx = lineCtx(mod, lineId); if (!ctx) return;
+    toSimple(mod, ctx);
     const c = ctx.inv.counts[ctx.line.id];
     const kf = kindFor(ctx.line);
-    if (c && c.entries.length && (c.kind === 'anchos' || c.kind === 'bobinas')) {
-      // cargas hechas antes por anchos o por bobinas: pasan a la suma común con su valor en M2
-      const m2 = (e) => (c.kind === 'anchos' ? entryM2Anchos(e) : entryMetrosBob(e) * e.w / 1000);
-      c.entries = c.entries.map((e) => ({ v: Math.round(m2(e) * 1000) / 1000, at: e.at }));
-      c.kind = 'simple'; save(mod);
-    }
     const kind = (c && c.entries.length && c.kind) || kf;
     if (kind === 'anchos') return sumaAnchos(mod, ctx);
     if (kind === 'bobinas') return sumaBobinas(mod, ctx);
@@ -647,7 +662,7 @@
       const v = valueOfCount(c);
       App.render(`
         ${sumHead(mod, ctx, isTon ? 'Carga en KG → TON' : (um === 'M2' ? 'M2' : ''))}
-        ${totalsHtml(v, line.sys, um, isTon && v != null ? '= ' + U.nf(v * 1000, 0, 3) + ' kg' : '')}
+        ${totalsHtml(v, line.sys, um, [isTon && v != null ? '= ' + U.nf(v * 1000, 0, 3) + ' kg' : '', U.obsForm.split(v, obsQty(inv, line))].filter(Boolean).join(' · '))}
         <div class="toolbar">
           <div class="row" style="align-items:flex-end">
             <label class="field grow">Cantidad encontrada${isTon ? ' (KG)' : um ? ' (' + U.esc(um) + ')' : ''}<input class="input input--big" id="qIn" inputmode="decimal" placeholder="${isTon ? 'Ej. 125' : 'Ej. 12x25+3'}" autocomplete="off" data-enter="add" data-in="qprev"></label>
@@ -657,16 +672,18 @@
         </div>
         <div class="section-title"><span class="label-up">Historial de suma</span><span class="label-up">${ents.length} cargas</span></div>
         <div class="list" style="margin:0 16px;border:1px solid var(--line);border-radius:12px;overflow:hidden">
-          ${ents.length ? ents.map((e, i) => { const cta = e.ex ? `<br><span class="xs muted" style="font-family:var(--sans)">Cuenta: ${U.esc(U.prettyEx(e.ex))}</span>` : '';
+          ${ents.length ? ents.map((e, i) => { if (e.oid) return obsRow(i + 1, e); const cta = e.ex ? `<br><span class="xs muted" style="font-family:var(--sans)">Cuenta: ${U.esc(U.prettyEx(e.ex))}</span>` : '';
             return e.kg != null ? entryRow(i + 1, '+ ' + U.nf(e.kg, 0, 3) + ' kg' + cta, U.nf(e.v, 0, 3) + ' TON', i) : entryRow(i + 1, '+ ' + U.nf(e.v, 0, 3) + cta, '', i); }).reverse().join('') : '<div class="empty">Todavía no cargaste cantidades.<br>Para registrar que no hay nada, cargá 0.</div>'}
         </div>
         <div style="height:16px"></div>`,
       {
         acts: {
           close: closeTo(mod),
+          obs: () => App.go(`#/${mod}/l/${enc(line.id)}/obs`),
           add: () => {
             const q = U.evalQty(document.getElementById('qIn').value);
             if (!q) { U.toast('Ingresá una cantidad o una cuenta completa'); return; }
+            if (U.preguntaPunto(document.getElementById('qIn'), () => App.acts.add())) return;
             const n = q.v, ex = q.ex ? { ex: q.ex } : {};
             addEntry(ctx, mod, 'simple', Object.assign(isTon ? { v: U.round(n / 1000, 6), kg: n } : { v: n }, ex)); draw();
             document.getElementById('qIn').focus();
@@ -681,6 +698,7 @@
             p.className = 'exprev' + (!el.value ? '' : q ? ' ok' : ' bad');
             if (!el.value) { p.textContent = isTon ? 'Cargá en kilos: la app lo pasa a toneladas (125 kg = 0,125 TON).' : 'Podés escribir una cuenta: 12x25+3'; return; }
             if (!q) { p.textContent = 'Cuenta incompleta'; return; }
+            if (U.dudoso(el.value)) { p.className = 'exprev duda'; p.textContent = U.TXT_DUDA; return; }
             const base = q.ex ? `${U.prettyEx(q.ex)} = ${U.nf(q.v, 0, 3)}` : `= ${U.nf(q.v, 0, 3)}`;
             p.textContent = isTon ? `${base} kg = ${U.nf(q.v / 1000, 0, 6)} TON` : base;
           }
@@ -828,24 +846,30 @@
     const um = bd ? bd.um : '';
     const isTon = um === 'TON';
     const chips = ['Bobina dañada', 'Mojado', 'Etiqueta ilegible', 'En otro sector', 'Vencido', 'Envase abierto'];
+    // Sumar o dejar de sumar una observación: agrega o saca su carga del historial de suma
+    const setSuma = (o, on) => {
+      if (on) { toSimple(mod, ctx); addEntry(ctx, mod, 'simple', U.obsForm.entry(o)); o.suma = true; return; }
+      const c = inv.counts[line.id];
+      const i = c ? c.entries.findIndex((e) => e.oid === o.id) : -1;
+      if (i >= 0) delEntry(ctx, mod, i);
+      delete o.suma;
+    };
     const draw = () => {
       const list = inv.obs[line.id] || [];
+      const v = countOf(inv, line);
       App.render(`
         ${sumHead(mod, ctx, 'obs')}
+        ${totalsHtml(v, line.sys, um, U.obsForm.split(v, obsQty(inv, line)))}
         <div class="toolbar">
           <label class="field">Observación<input class="input" id="oT" placeholder="Ej. Bobina dañada" autocomplete="off" data-enter="add"></label>
           <div class="chips">${chips.map((c) => `<button class="pill" data-act="chip" data-v="${U.esc(c)}">${U.esc(c)}</button>`).join('')}</div>
-          <div class="row" style="align-items:flex-end">
-            <label class="field grow">Cantidad${isTon ? ' (KG, se pasa a TON)' : um ? ' (' + U.esc(um) + ')' : ''} · opcional<input class="input input--big" id="oQ" inputmode="decimal" placeholder="Sin cantidad" autocomplete="off" data-enter="add"></label>
-            <button class="btn btn--teal" style="min-height:52px" data-act="add">${U.I.plus}Agregar</button>
-          </div>
-          <div class="xs muted">La cantidad es informativa: sale en el Excel exportado, no cambia la diferencia.</div>
+          ${U.obsForm.html(isTon, um)}
         </div>
         <div class="section-title"><span class="label-up">Historial de observaciones</span><span class="label-up">${list.length}</span></div>
         <div class="list" style="margin:0 16px 20px;border:1px solid var(--line);border-radius:12px;overflow:hidden">
           ${list.length ? list.map((o, i) => `<div class="entry"><span class="small muted" style="width:22px">${i + 1}.</span>
-            <div class="grow"><div>${U.esc(o.text)}</div><div class="xs muted">${U.fmtDateTime(o.at)}</div></div>
-            <span class="mono" style="text-align:right">${o.q == null ? '—' : o.kg != null ? U.nf(o.kg, 0, 3) + ' kg<br><span class="xs muted">' + U.nf(o.q, 0, 3) + ' TON</span>' : U.nf(o.q, 0, 3) + ' ' + U.esc(um)}</span>
+            <div class="grow"><div>${U.esc(o.text)}</div><div class="xs muted">${U.fmtDateTime(o.at)}${U.obsForm.cuenta(o, isTon)}</div></div>
+            <span class="mono" style="text-align:right">${o.q == null ? '—' : o.kg != null ? U.nf(o.kg, 0, 3) + ' kg<br><span class="xs muted">' + U.nf(o.q, 0, 3) + ' TON</span>' : U.nf(o.q, 0, 3) + ' ' + U.esc(um)}</span>${U.obsForm.toggle(o, i)}
             <button class="iconbtn iconbtn--danger" data-act="del" data-i="${i}" aria-label="Borrar esta observación">${U.I.trash}</button></div>`).reverse().join('') : '<div class="empty">Sin observaciones para este artículo.</div>'}
         </div>`,
       {
@@ -853,17 +877,29 @@
           close: closeTo(mod),
           chip: (el) => { document.getElementById('oT').value = el.dataset.v; document.getElementById('oQ').focus(); },
           add: () => {
-            const t = document.getElementById('oT').value.trim();
-            if (!t) { U.toast('Escribí la observación'); return; }
-            const qr = document.getElementById('oQ').value;
-            const q = U.isBlank(qr) ? null : U.parseNum(qr);
-            if (q != null && !Number.isFinite(q)) { U.toast('Cantidad inválida'); return; }
-            const o = isTon && q != null ? { text: t, q: U.round(q / 1000, 6), kg: q, at: Date.now() } : { text: t, q, at: Date.now() };
-            (inv.obs[line.id] = inv.obs[line.id] || []).push(o);
+            const r = U.obsForm.read(isTon);
+            if (!r) return;
+            (inv.obs[line.id] = inv.obs[line.id] || []).push(r.o);
+            if (r.suma) setSuma(r.o, true);
             save(mod); draw();
           },
-          del: (el) => { const l = inv.obs[line.id]; l.splice(+el.dataset.i, 1); if (!l.length) delete inv.obs[line.id]; save(mod); draw(); }
-        }
+          exkey: U.obsForm.exkey,
+          tog: (el) => {
+            const o = inv.obs[line.id][+el.dataset.i];
+            if (!o.id) o.id = U.uid(); // observaciones cargadas antes de la versión 2.9
+            setSuma(o, !o.suma);
+            save(mod); U.obsForm.keep(draw);
+          },
+          del: (el) => {
+            const l = inv.obs[line.id], o = l[+el.dataset.i];
+            if (o.suma) setSuma(o, false);
+            l.splice(+el.dataset.i, 1);
+            if (!l.length) delete inv.obs[line.id];
+            save(mod); U.obsForm.keep(draw);
+          }
+        },
+        ins: { oprev: () => U.obsForm.update(countOf(inv, line), isTon) },
+        chs: { osum: () => U.obsForm.update(countOf(inv, line), isTon) }
       });
     };
     draw();

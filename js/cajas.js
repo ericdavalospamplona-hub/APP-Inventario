@@ -35,6 +35,23 @@
   const isBoxDone = (inv, id, ls) => isMarked(inv, id) || (ls.length > 0 && ls.every((l) => l.found != null));
   // Un código agregado sin cantidad no se completa solo: el sistema no tiene un número para él.
   const canComplete = (l) => l.found == null && !(l.added && l.sys === 0);
+  // Al sacar una carga no puede quedar menos de lo que ya se movió a otra caja
+  function dropEntry(inv, l, test) {
+    const rest = l.sums.filter((e) => !test(e));
+    if (U.round(rest.reduce((a, e) => a + e.v, 0), 3) < 0) { U.toast('No se puede: esas unidades se movieron a otra caja. Deshacé el movimiento en Resumen.'); return false; }
+    l.sums = rest; l.found = sumOf(l);
+    if (!l.sums.length && inv.done) delete inv.done[l.box]; // vuelve a faltar: la caja ya no está terminada
+    return true;
+  }
+  // Sumar o dejar de sumar una observación. Si la observación llegó con un movimiento, su cantidad
+  // ya está dentro de lo movido: para cambiarla hay que deshacer el movimiento.
+  function setObsSuma(inv, l, o, on) {
+    if (on) { ensureSums(l).push(U.obsForm.entry(o)); l.found = sumOf(l); o.suma = true; return true; }
+    if (!ensureSums(l).some((e) => e.oid === o.id)) { U.toast('Esas unidades vinieron de otra caja. Deshacé el movimiento en Resumen para cambiarlo.', 3600); return false; }
+    if (!dropEntry(inv, l, (e) => e.oid === o.id)) return false;
+    delete o.suma;
+    return true;
+  }
   function moveObs(inv, fromId, toId) {
     const o = obsOf(inv, fromId);
     if (!o.length) return;
@@ -44,7 +61,7 @@
   const sortBoxes = (boxes) => boxes.slice().sort((a, b) => U.natCmp(a.name, b.name));
 
   /* ---------- Importar ---------- */
-  function analyze(wb) {
+  function analyze(wb, modo) {
     const resName = wb.SheetNames.find((n) => U.norm(n) === 'RESUMEN');
     if (!resName) return { fatal: 'El archivo no tiene una hoja llamada “Resumen”.' };
     const rows = U.rows(wb.Sheets[resName]);
@@ -59,14 +76,15 @@
     ];
     const fm = FORMATS.find((F) => F.exp.every((x, i) => (hdr[i] || '').startsWith(x)));
     if (!fm) return { fatal: `Los encabezados de “Resumen” deben ser: Caja · Código · Descripción · Cliente · Cantidad (o el formato original Código · Nombre · Cantidad · Caja · Cliente). Se leyó: ${(rows[0] || []).slice(0, 5).map((v) => '“' + U.esc(v == null ? '' : v) + '”').join(', ')}` };
-    const lines = [], errors = [], boxes = new Map();
+    const lines = [], errors = [], dudas = [], boxes = new Map();
     for (let i = 1; i < rows.length; i++) {
       const r = rows[i] || [];
       if (r.slice(0, 5).every(U.isBlank)) continue;
       // Fila de TOTAL al pie del Resumen exportado: se ignora
       if (U.isBlank(r[fm.c]) && r.slice(0, 5).some((v) => U.norm(v) === 'TOTAL')) continue;
       const code = U.code(r[fm.c]);
-      const qty = U.cellNum(r[fm.q]);
+      const qty = U.cellNum(r[fm.q], modo);
+      if (typeof r[fm.q] === 'string' && U.dudoso(r[fm.q])) dudas.push({ code, t: r[fm.q].trim() });
       if (!code) { errors.push(`Resumen fila ${i + 1}: falta el código.`); continue; }
       if (!Number.isFinite(qty) || qty < 0) { errors.push(`Resumen fila ${i + 1} (${code}): cantidad inválida.`); continue; }
       if (U.isBlank(r[fm.b])) { errors.push(`Resumen fila ${i + 1} (${code}): falta la caja.`); continue; }
@@ -100,7 +118,8 @@
         if (U.isBlank(r[ci])) continue;
         nData++;
         const k = bk + '|' + U.code(r[ci]);
-        sheetSums.set(k, (sheetSums.get(k) || 0) + (U.cellNum(r[qi]) || 0));
+        sheetSums.set(k, (sheetSums.get(k) || 0) + (U.cellNum(r[qi], modo) || 0));
+        if (typeof r[qi] === 'string' && U.dudoso(r[qi])) dudas.push({ code: U.code(r[ci]), t: r[qi].trim() });
       }
       nBoxSheets++;
       if (!nData) nEmpty++;
@@ -115,7 +134,7 @@
       }
       if (nEmpty) warnings.push(`${nEmpty} hojas de caja vacías (cajas sin contenido) se ignoran.`);
     } else warnings.push('El archivo no tiene hojas por caja; se usa solo la hoja Resumen.');
-    return { lines, boxes: [...boxes.values()], errors, warnings, nBoxSheets };
+    return { lines, boxes: [...boxes.values()], errors, warnings, nBoxSheets, dudas };
   }
 
   async function importFile() {
@@ -123,8 +142,13 @@
     if (!f) return;
     let wb;
     try { wb = await U.readXlsx(f); } catch (e) { U.toast('No se pudo leer el archivo'); return; }
-    const p = analyze(wb);
+    let p = analyze(wb);
     if (p.fatal) { U.modal(`<h3>Formato no reconocido</h3><div class="notice notice--bad">${p.fatal}</div><button class="btn btn--dark" data-m="cancel">Entendido</button>`); return; }
+    if (p.dudas.length) {
+      const modo = await U.preguntaPuntoExcel(p.dudas);
+      if (!modo) return;
+      p = analyze(wb, modo);
+    }
     const total = p.lines.reduce((a, l) => a + l.sys, 0);
     const clients = new Set(p.lines.map((l) => l.client).filter(Boolean)).size;
     const cur = act();
@@ -176,7 +200,30 @@
     }
     return out.sort((a, b) => U.natCmp(a.code, b.code));
   }
+  const boxLabel = (name) => (/^\s*caja/i.test(name) ? name : 'caja ' + name);
   const boxTitle = (name) => (/^\s*caja/i.test(name) ? name.toUpperCase() : 'CAJA ' + name);
+
+  /* Antes de exportar: si faltan contar códigos, avisa que salen con la cantidad del sistema */
+  function exportAsk(inv) {
+    const vl = visLines(inv), pend = vl.filter((l) => l.found == null);
+    if (!pend.length) { exportExcel(inv); return; }
+    const sum = (ls) => U.round(ls.reduce((a, l) => a + finalQty(l), 0), 3);
+    const cont = sum(vl.filter((l) => l.found != null)), sis = sum(pend);
+    U.modal(`<h3>${pend.length === 1 ? 'Falta contar 1 código' : `Faltan contar ${U.nf(pend.length)} códigos`}</h3>
+      <div class="small muted" style="line-height:1.5">En el Excel, ${pend.length === 1 ? 'ese código sale' : 'esos códigos salen'} con la cantidad del sistema, como si ${pend.length === 1 ? 'estuviera contado' : 'estuvieran contados'}.</div>
+      <table class="mini">
+        <tr><td>Contado por vos</td><td class="num">${U.nf(cont)}</td></tr>
+        <tr><td>Sin contar, según el sistema</td><td class="num">${U.nf(sis)}</td></tr>
+        <tr><td><b>Total del Excel</b></td><td class="num"><b>${U.nf(U.round(cont + sis, 3))}</b></td></tr>
+      </table>
+      <button class="btn btn--dark" data-m="ver">Ver los pendientes</button>
+      <button class="btn" data-m="exp">Exportar igual</button>
+      <button class="btn" data-m="cancel" style="border-color:transparent">Cancelar</button>`,
+    (a) => {
+      if (a === 'exp') exportExcel(inv);
+      if (a === 'ver') { ui.f = { cliente: '', caja: '', tipo: '', estado: 'pend' }; App.go('#/cajas/resumen'); }
+    });
+  }
 
   async function exportExcel(inv) {
     U.toast('Generando Excel…', 4000);
@@ -229,7 +276,7 @@
       const os = wb.addWorksheet('Observaciones', { views: [{ state: 'frozen', ySplit: 1 }] });
       os.columns = [
         { header: 'Caja', width: 10 }, { header: 'Código', width: 13 }, { header: 'Descripción', width: 55 }, { header: 'Cliente', width: 30 },
-        { header: 'Encontrado', width: 12 }, { header: 'Observación', width: 45 }, { header: 'Cant. observada', width: 16 }, { header: 'Fecha', width: 18 }
+        { header: 'Encontrado', width: 12 }, { header: 'Observación', width: 45 }, { header: 'Cant. observada', width: 16 }, { header: 'Suma', width: 8 }, { header: 'Fecha', width: 18 }
       ];
       const oh = os.getRow(1);
       oh.height = 20;
@@ -237,13 +284,13 @@
       for (const b of boxes) {
         for (const l of U.sortBy(conObs.filter((x) => x.box === b.id), 0)) {
           for (const o of obsOf(inv, l.id)) {
-            const row = os.addRow([b.name, l.code, l.name, l.client, l.found, o.text, o.q, U.fmtDateTime(o.at)]);
+            const row = os.addRow([b.name, l.code, l.name, l.client, l.found, o.text, o.q, o.q == null ? '' : o.suma ? 'Sí' : 'No', U.fmtDateTime(o.at)]);
             row.getCell(5).numFmt = qf(l.found); row.getCell(7).numFmt = qf(o.q);
             row.getCell(6).alignment = { wrapText: true, vertical: 'top' };
           }
         }
       }
-      os.autoFilter = { from: 'A1', to: `H${os.rowCount}` };
+      os.autoFilter = { from: 'A1', to: `I${os.rowCount}` };
     }
 
     /* ---- Una hoja por caja, lista para imprimir (A4 vertical) ---- */
@@ -369,7 +416,7 @@
     {
       acts: {
         imp: importFile,
-        exp: () => exportExcel(inv),
+        exp: () => exportAsk(inv),
         del: async () => {
           if (!(await U.confirm('Borrar inventario de cajas', 'Se pierden los conteos, movimientos y observaciones.', 'Borrar', true))) return;
           st().active = null; save(); App.refresh();
@@ -506,6 +553,7 @@
           <div class="item__name">${U.esc(l.name)}</div>
           ${l.client ? `<div class="xs" style="color:var(--teal-dark);font-weight:600;margin-top:2px">${U.esc(l.client)}</div>` : ''}
           <div class="item__meta">Sistema <b>${U.nf(l.sys)}</b> · <span data-diff>${diffHtml(l)}</span></div>
+          ${U.obsForm.total(l.sums) ? `<div class="xs" style="color:var(--teal-dark);font-weight:600;margin-top:2px">Incluye ${U.nf(U.obsForm.total(l.sums))} de OBS</div>` : ''}
         </div>
         <div class="stack-s" style="align-items:flex-end;gap:6px">
           <button class="qtybox ${l.found == null ? 'qtybox--empty' : ''}" data-act="suma" data-id="${l.id}" aria-label="Cargar o sumar cantidad">${l.found == null ? '—' : U.nf(l.found, 0, 3)}</button>
@@ -573,7 +621,7 @@
       const cls = d == null ? '' : d === 0 ? 'dif-zero' : d < 0 ? 'dif-neg' : 'dif-pos';
       const row = (e, i) => `<div class="entry"><span class="small muted" style="width:24px">${i + 1}.</span>
         <span class="grow"><span class="mono" style="font-size:16px">${e.v < 0 ? '− ' + U.nf(-e.v, 0, 3) : '+ ' + U.nf(e.v, 0, 3)}</span>${e.note ? `<br><span class="xs muted">${U.esc(e.note)}</span>` : e.ex ? `<br><span class="xs muted">Cuenta: ${U.esc(U.prettyEx(e.ex))}</span>` : ''}</span>
-        ${e.mid ? '<span class="tag tag--ubic" style="margin-right:8px">Movimiento</span>' : `<button class="iconbtn iconbtn--danger" data-act="del" data-i="${i}" aria-label="Borrar esta carga">${U.I.trash}</button>`}</div>`;
+        ${e.mid ? '<span class="tag tag--ubic" style="margin-right:8px">Movimiento</span>' : e.oid ? '<button class="obsgo" data-act="obs">Ver OBS</button>' : `<button class="iconbtn iconbtn--danger" data-act="del" data-i="${i}" aria-label="Borrar esta carga">${U.I.trash}</button>`}</div>`;
       App.render(`
         <div class="sumhead">
           <button class="closebtn" data-act="close">${U.I.check}Cerrar suma</button>
@@ -585,7 +633,7 @@
             <div class="hdr__sub" style="margin-top:2px">Sistema: <b style="color:#fff">${U.nf(l.sys, 0, 3)}</b></div>
           </div></div>
         <div class="totals">
-          <div><div class="lbl">Total encontrado</div><div class="big">${v == null ? '—' : U.nf(v, 0, 3)}</div><div class="sub">unidades</div></div>
+          <div><div class="lbl">Total encontrado</div><div class="big">${v == null ? '—' : U.nf(v, 0, 3)}</div><div class="sub">${U.obsForm.split(v, U.obsForm.total(l.sums)) || 'unidades'}</div></div>
           <div style="text-align:right"><div class="lbl">Diferencia</div><div class="big ${cls}">${d == null ? '—' : U.signed(d)}</div><div class="sub">vs. sistema ${U.nf(l.sys, 0, 3)}</div></div>
         </div>
         <div class="toolbar">
@@ -606,17 +654,15 @@
           add: () => {
             const q = U.evalQty(document.getElementById('qIn').value);
             if (!q) { U.toast('Ingresá una cantidad o una cuenta completa'); return; }
+            if (U.preguntaPunto(document.getElementById('qIn'), () => App.acts.add())) return;
             l.sums.push(Object.assign({ v: q.v, at: Date.now() }, q.ex ? { ex: q.ex } : {})); l.found = sumOf(l); save(); draw();
             document.getElementById('qIn').focus();
           },
           exkey: (el) => { const i = document.getElementById('qIn'); i.value += el.dataset.v; i.dispatchEvent(new Event('input', { bubbles: true })); i.focus(); },
+          obs: () => App.go('#/cajas/obs/' + enc(l.id)),
           del: (el) => {
-            const i = +el.dataset.i;
-            const rest = l.sums.filter((_, j) => j !== i);
-            const t = rest.reduce((a, e) => a + e.v, 0);
-            if (U.round(t, 3) < 0) { U.toast('No se puede: esas unidades se movieron a otra caja. Deshacé el movimiento en Resumen.'); return; }
-            l.sums = rest; l.found = sumOf(l);
-            if (!l.sums.length) { l.found = null; if (inv.done) delete inv.done[l.box]; } // vuelve a faltar: la caja ya no está terminada
+            const e = l.sums[+el.dataset.i];
+            if (!dropEntry(inv, l, (x) => x === e)) return;
             save(); draw();
           }
         },
@@ -624,6 +670,7 @@
           qprev: (el) => {
             const p = document.getElementById('exPrev');
             const q = U.evalQty(el.value);
+            if (q && U.dudoso(el.value)) { p.className = 'exprev duda'; p.textContent = U.TXT_DUDA; return; }
             p.className = 'exprev' + (!el.value ? '' : q ? ' ok' : ' bad');
             p.textContent = !el.value ? 'Podés escribir una cuenta: 12x25+3' : !q ? 'Cuenta incompleta' : q.ex ? `${U.prettyEx(q.ex)} = ${U.nf(q.v, 0, 3)}` : `= ${U.nf(q.v, 0, 3)}`;
           }
@@ -643,6 +690,7 @@
     const chips = ['Etiqueta dañada', 'Mojado', 'Etiqueta ilegible', 'En otra caja', 'Mezclado con otro código', 'Obsoleto'];
     const draw = () => {
       const list = obsOf(inv, l.id);
+      const v = l.found, d = v == null ? null : U.round(v - l.sys, 3);
       App.render(`
         <div class="sumhead">
           <button class="closebtn" data-act="close">${U.I.check}Cerrar observaciones</button>
@@ -653,20 +701,20 @@
             ${l.client ? `<div class="xs" style="color:var(--amber);font-weight:600">${U.esc(l.client)}</div>` : ''}
             <div class="hdr__sub" style="margin-top:2px">Sistema: <b style="color:#fff">${U.nf(l.sys, 0, 3)}</b></div>
           </div></div>
+        <div class="totals">
+          <div><div class="lbl">Total encontrado</div><div class="big">${v == null ? '—' : U.nf(v, 0, 3)}</div><div class="sub">${U.obsForm.split(v, U.obsForm.total(l.sums)) || 'unidades'}</div></div>
+          <div style="text-align:right"><div class="lbl">Diferencia</div><div class="big ${d == null ? '' : d === 0 ? 'dif-zero' : d < 0 ? 'dif-neg' : 'dif-pos'}">${d == null ? '—' : U.signed(d)}</div><div class="sub">vs. sistema ${U.nf(l.sys, 0, 3)}</div></div>
+        </div>
         <div class="toolbar">
           <label class="field">Observación<input class="input" id="oT" placeholder="Ej. Etiqueta dañada" autocomplete="off" data-enter="add"></label>
           <div class="chips">${chips.map((c) => `<button class="pill" data-act="chip" data-v="${U.esc(c)}">${U.esc(c)}</button>`).join('')}</div>
-          <div class="row" style="align-items:flex-end">
-            <label class="field grow">Cantidad · opcional<input class="input input--big" id="oQ" inputmode="decimal" placeholder="Sin cantidad" autocomplete="off" data-enter="add"></label>
-            <button class="btn btn--teal" style="min-height:52px" data-act="add">${U.I.plus}Agregar</button>
-          </div>
-          <div class="xs muted">La cantidad es informativa: sale en la hoja Observaciones del Excel, no cambia la diferencia.</div>
+          ${U.obsForm.html(false, '')}
         </div>
         <div class="section-title"><span class="label-up">Historial de observaciones</span><span class="label-up">${list.length}</span></div>
         <div class="list" style="margin:0 16px 20px;border:1px solid var(--line);border-radius:12px;overflow:hidden">
           ${list.length ? list.map((o, i) => `<div class="entry"><span class="small muted" style="width:22px">${i + 1}.</span>
-            <div class="grow"><div>${U.esc(o.text)}</div><div class="xs muted">${U.fmtDateTime(o.at)}</div></div>
-            <span class="mono" style="text-align:right">${o.q == null ? '—' : U.nf(o.q, 0, 3)}</span>
+            <div class="grow"><div>${U.esc(o.text)}</div><div class="xs muted">${U.fmtDateTime(o.at)}${U.obsForm.cuenta(o)}</div></div>
+            <span class="mono" style="text-align:right">${o.q == null ? '—' : U.nf(o.q, 0, 3)}</span>${U.obsForm.toggle(o, i)}
             <button class="iconbtn iconbtn--danger" data-act="del" data-i="${i}" aria-label="Borrar esta observación">${U.I.trash}</button></div>`).reverse().join('') : '<div class="empty">Sin observaciones para este artículo.</div>'}
         </div>`,
       {
@@ -674,17 +722,30 @@
           close: () => App.back('#/cajas/caja/' + enc(l.box)),
           chip: (el) => { document.getElementById('oT').value = el.dataset.v; document.getElementById('oQ').focus(); },
           add: () => {
-            const t = document.getElementById('oT').value.trim();
-            if (!t) { U.toast('Escribí la observación'); return; }
-            const qr = document.getElementById('oQ').value;
-            const q = U.isBlank(qr) ? null : U.parseNum(qr);
-            if (q != null && !Number.isFinite(q)) { U.toast('Cantidad inválida'); return; }
+            const r = U.obsForm.read(false);
+            if (!r) return;
             inv.obs = inv.obs || {};
-            (inv.obs[l.id] = inv.obs[l.id] || []).push({ text: t, q, at: Date.now() });
+            (inv.obs[l.id] = inv.obs[l.id] || []).push(r.o);
+            if (r.suma) setObsSuma(inv, l, r.o, true);
             save(); draw();
           },
-          del: (el) => { const o = inv.obs[l.id]; o.splice(+el.dataset.i, 1); if (!o.length) delete inv.obs[l.id]; save(); draw(); }
-        }
+          exkey: U.obsForm.exkey,
+          tog: (el) => {
+            const o = inv.obs[l.id][+el.dataset.i];
+            if (!o.id) o.id = U.uid(); // observaciones cargadas antes de la versión 2.9
+            if (!setObsSuma(inv, l, o, !o.suma)) return;
+            save(); U.obsForm.keep(draw);
+          },
+          del: (el) => {
+            const list2 = inv.obs[l.id], o = list2[+el.dataset.i];
+            if (o.suma && !setObsSuma(inv, l, o, false)) return;
+            list2.splice(+el.dataset.i, 1);
+            if (!list2.length) delete inv.obs[l.id];
+            save(); U.obsForm.keep(draw);
+          }
+        },
+        ins: { oprev: () => U.obsForm.update(l.found, false) },
+        chs: { osum: () => U.obsForm.update(l.found, false) }
       });
     };
     draw();
@@ -803,6 +864,7 @@
       acts: {
         mode: (el) => { ui.moveMode = el.dataset.v; App.refresh(); },
         go: () => {
+          if (U.preguntaPunto(document.getElementById('mq'), () => App.acts.go())) return;
           const q = U.parseNum(document.getElementById('mq').value);
           if (!Number.isFinite(q) || q <= 0 || q > l.found) { U.toast(`La cantidad debe estar entre 0 y ${U.nf(l.found)}`); return; }
           let destId, newBox = false;
@@ -835,6 +897,9 @@
     });
   }
 
+  // Lo que se cargó en la caja de destino después de mover (a mano o con una observación que suma)
+  const despuesDeMover = (inv, m) => { const to = inv.lines.find((x) => x.id === m.to); return ((to && to.sums) || []).filter((e) => e.mid !== m.id); };
+
   function undoLast(inv) {
     const m = inv.moves[inv.moves.length - 1];
     if (!m) return;
@@ -843,8 +908,23 @@
       from.found = U.round((from.found || 0) + m.qty, 3); from.sys = U.round(from.sys + m.sysMoved, 3);
       if (from.sums) from.sums = from.sums.filter((e) => e.mid !== m.id);
     }
-    moveObs(inv, m.to, m.from); // no perder las observaciones de la línea que se borra
-    inv.lines = inv.lines.filter((x) => x.id !== m.to);
+    const to = inv.lines.find((x) => x.id === m.to);
+    const extra = despuesDeMover(inv, m);
+    if (to && extra.length) {
+      // Se contó algo más en la caja de destino: eso queda ahí, como artículo agregado (sistema 0)
+      to.sums = extra; to.found = sumOf(to); to.sys = U.round(to.sys - m.sysMoved, 3);
+      to.added = true; delete to.movedIn;
+      // Las observaciones hechas en el destino se quedan; las que viajaron con el movimiento vuelven
+      const suyas = (o) => o.at >= m.at || extra.some((e) => e.oid && e.oid === o.id);
+      const todas = obsOf(inv, to.id), vuelven = todas.filter((o) => !suyas(o)), quedan = todas.filter(suyas);
+      if (vuelven.length) {
+        inv.obs[m.from] = obsOf(inv, m.from).concat(vuelven).sort((a, b) => a.at - b.at);
+        if (quedan.length) inv.obs[to.id] = quedan; else delete inv.obs[to.id];
+      }
+    } else {
+      moveObs(inv, m.to, m.from); // no perder las observaciones de la línea que se borra
+      inv.lines = inv.lines.filter((x) => x.id !== m.to);
+    }
     if (m.newBox && !inv.lines.some((x) => x.box === m.destId)) inv.boxes = inv.boxes.filter((b) => b.id !== m.destId);
     inv.moves.pop();
     save();
@@ -894,7 +974,15 @@
       acts: {
         undo: async () => {
           const m = inv.moves[inv.moves.length - 1];
-          if (!(await U.confirm('Deshacer último movimiento', `${U.esc(m.code)} · ${U.nf(m.qty)} unidades vuelven a la caja de origen.`, 'Deshacer'))) return;
+          const from = inv.lines.find((x) => x.id === m.from), to = inv.lines.find((x) => x.id === m.to);
+          const nom = (l) => { const b = l && boxById(inv, l.box); return U.esc(b ? boxLabel(b.name) : 'caja de origen'); };
+          const mas = U.round(despuesDeMover(inv, m).reduce((a, e) => a + e.v, 0), 3);
+          const hay = despuesDeMover(inv, m).length > 0;
+          const txt = `<b>${U.nf(m.qty)} unidades</b> de ${U.esc(m.code)} vuelven a la ${nom(from)}.` + (hay && from ? `
+            <div class="notice notice--warn" style="margin:10px 0">Después de mover, cargaste <b>${U.nf(mas)} más</b> en la ${nom(to)}. Eso <b>no se borra</b>: queda en la ${nom(to)}.</div>
+            <table class="mini"><tr><td style="text-transform:capitalize">${nom(from)}</td><td class="num">${U.nf(from.found || 0)} → ${U.nf(U.round((from.found || 0) + m.qty, 3))}</td></tr>
+            <tr><td style="text-transform:capitalize">${nom(to)}</td><td class="num">${U.nf(to.found)} → ${U.nf(mas)}</td></tr></table>` : '');
+          if (!(await U.confirm('Deshacer último movimiento', txt, 'Deshacer'))) return;
           undoLast(inv); U.toast('Movimiento deshecho'); App.refresh();
         }
       },

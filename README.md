@@ -50,13 +50,13 @@ Abrila una vez con internet. Después funciona sin conexión.
 - **Producción (DIPR001):** cada código aparece una sola vez, sin ubicaciones y con el disponible sumado.
 - Un código repetido en distintas ubicaciones de un mismo sector se marca **en rojo**. En Producción no se marca.
 - Un campo vacío es **Pendiente**. Si cargás 0, cuenta como contado.
-- La cantidad de una observación (OBS) es informativa: sale en el Excel pero no cambia la diferencia.
+- La cantidad de una observación (OBS) es informativa, salvo que marques "Sumar a la cantidad encontrada" (versión 2.9).
 - El Excel exportado trae la hoja **Inventario** (o **Herramenteria**) y, cuando hay artículos en M2, la hoja **Detalle M2**. Por ejemplo, Detalles "(110x700)+(110x400)" y Agrupado "110: 121 m2 x 1100 mts".
 - Cajas: cuando movés unidades, el sobrante viaja con las unidades movidas y el faltante queda en la caja de origen.
 
 ## 5. Importante
 
-Los datos viven solo en ese teléfono. Si borrás los datos del navegador o desinstalás la app, se pierden. Exportá el Excel de cada inventario cuando lo termines.
+Los datos viven solo en ese teléfono. Si borrás los datos del navegador o desinstalás la app, se pierden. Exportá el Excel de cada inventario cuando lo termines. Durante el conteo, guardá una **Copia de seguridad** desde el Inicio (versión 2.10).
 
 ## 6. Novedades de la versión 2.1
 
@@ -116,3 +116,21 @@ Todo en **Inventario - Cajas**:
 - **Excel:** si hay observaciones, se agrega la hoja **Observaciones**. El Resumen y las hojas por caja no cambian de formato, y el archivo se puede volver a importar.
 
 Para seguir un inventario ya empezado, importá el Excel que exportó la app **después** del conteo: "Completar caja" usa las cantidades de ese archivo.
+
+## 14. Novedades de la versión 2.9
+
+En los tres módulos (General, Herramentería y Cajas):
+
+- **OBS que suman, si querés:** al cargar una observación con cantidad se puede marcar **Sumar a la cantidad encontrada**. Viene sin marcar. Después se cambia con el botón **Suma / No suma** de cada observación. La lista avisa cuánto viene de OBS y el historial de suma muestra esas cargas, que se cambian desde **Ver OBS**.
+- **Cuentas en OBS:** en la cantidad se puede escribir, por ejemplo, 12x25+3. En los artículos en TON la cuenta se hace en kg.
+- Si un código pendiente recibe una observación que suma, pasa a figurar como contado. Las observaciones cargadas antes quedan como "No suma".
+- **Excel:** en Cajas, la hoja Observaciones agrega la columna **Suma** (Sí/No). En General y Herramentería, la columna Observación aclara "sumado".
+- **Cajas:** si movés todas las unidades a otra caja, la observación viaja con ellas y su cantidad ya va dentro de lo movido. Para cambiarla, deshacé el movimiento en Resumen.
+
+## 15. Novedades de la versión 2.10
+
+- **Punto de miles:** si escribís 1.500, la app pregunta si es 1.500 o 1,5. Vale para las sumas, las cuentas, OBS, Mover y el ancho de los artículos en M2. Si el Excel trae cantidades así como texto, pregunta una vez al importar. Con 1500 o 1,5 no pregunta nada.
+- **Cajas, exportar:** si faltan contar códigos, avisa cuántos son y cuánto del total sale con la cantidad del sistema. Se pueden ver los pendientes o exportar igual. El formato del Excel no cambia.
+- **Cajas, "Deshacer último":** lo que cargaste en la caja de destino después de mover, a mano o con una OBS que suma, ya no se borra. Queda en esa caja como artículo agregado.
+- **Si no se pueden leer los datos al abrir:** la app avisa y no deja guardar hasta poder leerlos, para no reemplazar tu inventario por uno vacío.
+- **Copia de seguridad** (al pie del Inicio): un archivo .txt con los inventarios activos, el historial, la Base de Datos y las observaciones. Al recuperarla, reemplaza todo lo que hay en el teléfono; antes muestra qué tiene y pide confirmar. Después de 100 cargas sin copia, el Inicio lo recuerda.
